@@ -40,15 +40,29 @@ def defence_mask(item):
     return 0
 
 
-def generate(resources, base_items=None):
+def add_mod_pools(entry, items, mod_tags, mods):
+    bases_by_tags = {}
+    for path in entry["bases"]:
+        bases_by_tags.setdefault(frozenset(items[path]["tags"]), []).append(path)
+    pools = {}
+    for tags, paths in bases_by_tags.items():
+        allowed = []
+        for key, block in entry["mods"].items():
+            active_tags = tags | mod_tags[key]
+            if any(next((w["weight"] for w in mods[id]["spawn_weights"]
+                         if w["tag"] in active_tags), 0) > 0 for id in block["tiers"]):
+                allowed.append(key)
+        pools.setdefault(tuple(allowed), []).extend(paths)
+    entry["pools"] = [{"bases": paths, "mods": keys} for keys, paths in pools.items()]
+
+
+def generate(resources, base_items, mod_export):
     folder = resources / "mod_categories"
     local = read(resources / "autocraft/i18n/ru.json")
     index = read(folder / "base_index.min.json")
     en, ru = names(resources, "en"), names(resources, "ru")
-    result = {"format": 1, "categories": {}}
-    defences = ({key: defence_mask(item) for key, item in read(base_items).items()
-                 if index.get(key) in DEFENCE_CATEGORIES}
-                if base_items else read(Path(__file__).with_name("base_defences.json")))
+    result = {"format": 2, "categories": {}}
+    items, mods = read(base_items), read(mod_export)
     for path in sorted(folder.glob("*.json")):
         if path.name == "base_index.min.json":
             continue
@@ -61,13 +75,17 @@ def generate(resources, base_items=None):
                 short = base.rsplit("/", 1)[-1]
                 entry["bases"][base] = [en.get(base, short), ru.get(base, en.get(base, short))]
         if cat in DEFENCE_CATEGORIES:
-            entry["defences"] = {base: defences.get(base, 0) for base in entry["bases"]}
+            entry["defences"] = {base: defence_mask(items[base]) for base in entry["bases"]}
+        mod_tags = {}
         for section in ("prefixes", "suffixes", "essenceOnlyPrefixes", "essenceOnlySuffixes", "runePrefixes", "runeSuffixes"):
             for mod in data.get(section, []):
                 if not mod["tiers"]:
                     continue
                 signature = [mod.get(k) for k in ("affix", "family", "statKeys", "raw", "rune", "radiusJewelType", "sign")]
                 key = hashlib.sha256(json.dumps(signature, ensure_ascii=False).encode()).hexdigest()[:20]
+                tags = mod_tags.setdefault(key, set())
+                if mod.get("runeTag"):
+                    tags.add(mod["runeTag"])
                 rows = mod["tiers"]
                 translated = next((local["mods"][str(t["hash32"])]["text"] for t in rows if str(t["hash32"]) in local["mods"]), RU_FALLBACK.get(mod["text"], mod["text"]))
                 text = [mod["text"], translated]
@@ -78,6 +96,7 @@ def generate(resources, base_items=None):
                 for t in rows:
                     names_for_tier = [t.get("name", "")] + list(local["affixes"].get(str(t["hash32"]), []))
                     block["tiers"][t["id"]] = [t["tier"], t["hash32"], names_for_tier, t.get("values", [])[:2]]
+        add_mod_pools(entry, items, mod_tags, mods)
         by_label = {}
         for mod in entry["mods"].values():
             by_label.setdefault(mod["text"][0], []).append(mod)
@@ -95,9 +114,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("resources", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--base-items", type=Path, help="Override the bundled defence map with a full base-item export")
+    parser.add_argument("--base-items", required=True, type=Path, help="RePoE PoE 2 base_items export")
+    parser.add_argument("--mods", required=True, type=Path, help="RePoE PoE 2 mods export")
     args = parser.parse_args()
-    catalog = generate(args.resources, args.base_items)
+    catalog = generate(args.resources, args.base_items, args.mods)
     args.output.write_text(json.dumps(catalog, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     cats = catalog["categories"]
     print(len(cats), "categories,", sum(len(c["bases"]) for c in cats.values()), "bases,", sum(len(c["mods"]) for c in cats.values()), "category/mod combinations")

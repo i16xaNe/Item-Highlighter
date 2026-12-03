@@ -26,6 +26,7 @@ struct ModType {
 };
 struct Category {
     std::string ru;
+    std::vector<size_t> poolIds;
     std::map<std::string, Text> bases;
     std::map<std::string, int> defences;
     std::map<std::string, ModType> mods;
@@ -39,17 +40,46 @@ struct Catalog {
     std::unordered_map<std::string, std::string> categoryOfBase;
     std::unordered_map<std::string, std::string> categoryByFolder;
     std::unordered_map<std::string, std::string> pathByDisplayName;
+    std::vector<std::set<std::string>> modPools;
+    std::unordered_map<std::string, size_t> poolByBase;
+
+    std::set<std::string> availableMods(const Rule& rule) const {
+        const auto& category = categories.at(rule.category);
+        std::set<size_t> pools;
+        if (rule.bases.empty())
+            pools.insert(category.poolIds.begin(), category.poolIds.end());
+        else
+            for (const auto& path : rule.bases) {
+                auto it = poolByBase.find(path);
+                if (it != poolByBase.end() && category.bases.contains(path))
+                    pools.insert(it->second);
+            }
+        std::set<std::string> result;
+        for (auto pool : pools)
+            for (const auto& id : modPools[pool]) {
+                auto family = category.alternatives.find(id);
+                result.insert(family == category.alternatives.end() ? id : family->second.front());
+            }
+        return result;
+    }
 
     static Catalog load(const std::filesystem::path& path) {
         std::ifstream input(path);
         auto file = json::parse(input);
-        if (file.at("format") != 1)
+        if (file.at("format") != 2)
             throw std::runtime_error("catalog format");
         Catalog result;
         for (auto& [key, data] : file.at("categories").items()) {
             auto& category = result.categories[key];
             data.at("ru").get_to(category.ru);
             data.at("bases").get_to(category.bases);
+            for (const auto& pool : data.at("pools")) {
+                auto index = result.modPools.size();
+                category.poolIds.push_back(index);
+                for (const auto& base : pool.at("bases"))
+                    result.poolByBase.emplace(base.get<std::string>(), index);
+                result.modPools.push_back(pool.at("mods").get<std::set<std::string>>());
+            }
             if (data.contains("defences"))
                 data.at("defences").get_to(category.defences);
             for (auto& [pathId, names] : category.bases) {
@@ -104,6 +134,7 @@ struct Catalog {
         Category all;
         all.ru = "Любой тип";
         for (const auto& [key, cat] : result.categories) {
+            all.poolIds.insert(all.poolIds.end(), cat.poolIds.begin(), cat.poolIds.end());
             all.bases.insert(cat.bases.begin(), cat.bases.end());
             all.defences.insert(cat.defences.begin(), cat.defences.end());
             for (const auto& [hash, sides] : cat.sidesByHash)

@@ -146,24 +146,42 @@ void Highlighter::chooseBases(Rule& r, const Category& c) {
 bool Highlighter::select(const char* id, const std::string& preview, std::string& key,
                          const std::function<std::vector<Choice>()>& options) {
     bool edited = false;
-    if (ImGui::BeginCombo(id, preview.c_str(), ImGuiComboFlags_HeightLarge)) {
+    const ImVec2 size{ImGui::CalcItemWidth(),
+                      std::min(ImGui::GetMainViewport()->WorkSize.y * 0.4f,
+                               ImGui::GetFrameHeightWithSpacing() + 12 * ImGui::GetTextLineHeightWithSpacing())};
+    ImGui::SetNextWindowSizeConstraints(size, size);
+    if (ImGui::BeginCombo(id, preview.c_str())) {
         if (ImGui::IsWindowAppearing()) {
             search.clear();
+            searchOptions = options();
             ImGui::SetKeyboardFocusHere();
         }
         ImGui::SetNextItemWidth(-1);
-        PluginUi::InputString("##search", tr("Search...", "Поиск..."), search);
+        bool resetScroll = PluginUi::InputString("##search", tr("Search...", "Поиск..."), search);
         auto query = wide(search);
-        for (const auto& option : options()) {
-            if (!contains(option.label, query) && !contains(option.id, query))
-                continue;
-            ImGui::PushID(option.id.c_str());
-            if (ImGui::Selectable(option.label.c_str(), key == option.id)) {
-                key = option.id;
-                edited = true;
+        if (ImGui::BeginChild("##results", {0, 0}, 0, ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
+            if (resetScroll || ImGui::IsWindowAppearing())
+                ImGui::SetScrollY(0);
+            bool found = false;
+            for (const auto& option : searchOptions) {
+                if (!contains(option.label, query) && !contains(option.id, query))
+                    continue;
+                found = true;
+                ImGui::PushID(option.id.c_str());
+                if (ImGui::Selectable(option.label.c_str(), key == option.id)) {
+                    key = option.id;
+                    edited = true;
+                    ImGui::CloseCurrentPopup();
+                }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) &&
+                    ImGui::CalcTextSize(option.label.c_str()).x > ImGui::GetContentRegionAvail().x)
+                    ImGui::SetTooltip("%s", option.label.c_str());
+                ImGui::PopID();
             }
-            ImGui::PopID();
+            if (!found)
+                ImGui::TextDisabled("%s", tr("No matches", "Нет совпадений"));
         }
+        ImGui::EndChild();
         ImGui::EndCombo();
     }
     return edited;
@@ -564,12 +582,11 @@ void Highlighter::modifierGroup(Rule& r, const Category& category, int side) {
     std::string addition;
     auto availableMods = [&] {
         std::vector<Choice> options;
-        for (auto& [key, def] : category.mods) {
+        for (const auto& key : catalog.availableMods(r)) {
+            const auto& def = category.mods.at(key);
             if (def.generation != side)
                 continue;
             auto family = category.alternatives.find(key);
-            if (family != category.alternatives.end() && family->second.front() != key)
-                continue;
             if (std::none_of(r.conditions.begin(), r.conditions.end(), [&](const Condition& c) {
                     return c.mod == key || (family != category.alternatives.end() &&
                                             std::find(family->second.begin(), family->second.end(), c.mod) !=

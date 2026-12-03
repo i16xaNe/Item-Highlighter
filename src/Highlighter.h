@@ -17,6 +17,7 @@ class Highlighter final : public PluginSDK::Plugin {
     int ruleIndex = 0;
     bool ru = false, loaded = false, dirty = false, badConfig = false, failedSave = false;
     std::string search, nameInput;
+    std::vector<Choice> searchOptions;
     Criterion groupDraft;
     int editGroupIndex = -1;
     bool rename = false;
