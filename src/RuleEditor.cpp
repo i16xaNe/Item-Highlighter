@@ -68,8 +68,10 @@ void pruneModifiers(Rule& r, const Category& category) {
         r.minRequired = std::min(r.minRequired, static_cast<int>(required));
     }
 }
-ImVec4 requiredInk() {
+ImVec4 roleInk(ModRole role) {
     const auto text = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    if (role == ModRole::Dangerous)
+        return text.y > .5f ? ImVec4{1.f, .55f, .52f, 1.f} : ImVec4{.57f, .08f, .06f, 1.f};
     return text.y > .5f ? ImVec4{1.f, .84f, .51f, 1.f} : ImVec4{.40f, .23f, .02f, 1.f};
 }
 std::wstring wide(const std::string& value) {
@@ -915,17 +917,18 @@ void Highlighter::modifierGroup(Rule& r, const Category& category, int side) {
             ImGui::TableNextColumn();
             if (ImGui::Checkbox("##enabledMod", &cond.enabled))
                 changed();
-            const bool required = cond.enabled && cond.role == ModRole::Required;
-            if (required)
-                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, IM_COL32(216, 156, 50, 35));
+            const bool emphasized = cond.enabled && cond.role != ModRole::Additional;
+            if (emphasized)
+                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, cond.role == ModRole::Dangerous
+                    ? IM_COL32(218, 60, 53, 48) : IM_COL32(216, 156, 50, 35));
             ImGui::SameLine();
             if (def != category.mods.end())
                 modIconBeforeText(def->second.icon);
-            if (required)
-                ImGui::PushStyleColor(ImGuiCol_Text, requiredInk());
+            if (emphasized)
+                ImGui::PushStyleColor(ImGuiCol_Text, roleInk(cond.role));
             ImGui::TextWrapped("%s", def == category.mods.end() ? tr("Unavailable mod", "Мод недоступен")
                                                                 : def->second.text[ru].c_str());
-            if (required)
+            if (emphasized)
                 ImGui::PopStyleColor();
             if (!compact)
                 ImGui::TableNextColumn();
@@ -1093,7 +1096,7 @@ void Highlighter::preview() {
                 switch (cond.role) {
                 case ModRole::Required: line = tr("Required · ", "Обязательный · ") + line; break;
                 case ModRole::Additional: line += tr(" · additional", " · дополнительный"); break;
-                case ModRole::Dangerous: line += tr(" · dangerous", " · опасный"); break;
+                case ModRole::Dangerous: line = tr("Dangerous · ", "Опасный · ") + line; break;
                 }
                 if (!cond.enabled)
                     line += tr(" · off", " · выключен");
@@ -1109,11 +1112,11 @@ void Highlighter::preview() {
                 }
                 if (mod != c.mods.end())
                     modIconBeforeText(mod->second.icon);
-                bool required = cond.enabled && cond.role == ModRole::Required;
-                if (required || !cond.enabled)
-                    ImGui::PushStyleColor(ImGuiCol_Text, required ? requiredInk() : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                const bool styled = !cond.enabled || cond.role != ModRole::Additional;
+                if (styled)
+                    ImGui::PushStyleColor(ImGuiCol_Text, cond.enabled ? roleInk(cond.role) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
                 ImGui::TextWrapped("%s", line.c_str());
-                if (required || !cond.enabled)
+                if (styled)
                     ImGui::PopStyleColor();
             }
         }
