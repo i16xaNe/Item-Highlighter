@@ -1,0 +1,7 @@
+/build/
+/config/
+*.dll
+*.obj
+*.pdb
+*.lib
+*.exp

@@ -1,0 +1,71 @@
+#pragma once
+#include "Scanner.h"
+#include "RuleColor.h"
+#include "plugin_sdk/PluginUi.h"
+#include <functional>
+
+namespace items {
+struct Choice {
+    std::string id, label;
+};
+void drawStar(ImDrawList* dl, ImVec2 center, float radius);
+class Highlighter final : public PluginSDK::Plugin {
+    Catalog catalog;
+    Settings settings;
+    Scanner scanner;
+    std::shared_ptr<const Frame> last;
+    int ruleIndex = 0;
+    bool ru = false, loaded = false, dirty = false, badConfig = false, failedSave = false;
+    std::string search, nameInput;
+    Criterion groupDraft;
+    int editGroupIndex = -1;
+    bool rename = false;
+    const char* tr(const char* en, const char* russian) const {
+        return ru ? russian : en;
+    }
+    Profile& profile() {
+        return settings.profiles[settings.active];
+    }
+    void changed(bool resetWinners = false) {
+        dirty = true;
+        scanner.update(profile(), resetWinners);
+        last = {};
+    }
+    void bind() {
+        ImGui::SetCurrentContext(static_cast<ImGuiContext*>(ctx()->ImGuiContext));
+    }
+    std::filesystem::path file() const {
+        return DirectoryPath() / "config" / "profiles.json";
+    }
+    std::string typeName(const std::string& key) const;
+    static std::string shortPath(const std::string& path);
+    std::string baseName(const Category& category, const std::string& path) const;
+    std::string baseSummary(const Category& category, const Rule& r) const;
+    std::vector<Choice> baseChoices(const Category& c, const Rule& r) const;
+    void chooseBases(Rule& r, const Category& c);
+    bool select(const char* id, const std::string& preview, std::string& key,
+                const std::function<std::vector<Choice>()>& options);
+    void profiles();
+    void list();
+    void ruleColors(Rule& r);
+    void editor();
+    void conditions(Rule& r);
+    void modifierGroup(Rule& r, const Category& category, int side);
+    const char* criterionName(const Category& cat, const std::string& key) const;
+    const char* rankLabel(const Category& cat, const Criterion& key) const;
+    void groupMemberList(const Category& cat, const Rule& rule, const Criterion& group);
+    void groupPopup(Rule& r, const Category& cat, const std::vector<Choice>& choices, bool focusName);
+    void rankingEditor(Rule& r, const Category& cat);
+    void rankingPreview(const Rule& r, const Category& cat);
+    void preview();
+    void display();
+  public:
+    const char* GetName() const override;
+    bool WantsOverlay() const override;
+    void OnEnable(bool) override;
+    void OnDisable() override;
+    void SaveSettings() override;
+    void DrawUI() override;
+    void DrawSettings() override;
+};
+}
