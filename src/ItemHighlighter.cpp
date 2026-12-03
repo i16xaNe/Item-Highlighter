@@ -1,7 +1,7 @@
 #include "Highlighter.h"
 #define ITEM_HIGHLIGHTER_NAME "Item Highlighter"
 POEFIXER_PLUGIN_INFO(
-    "ItemHighlighter", ITEM_HIGHLIGHTER_NAME, "1.3.8", "Item Highlighter",
+    "ItemHighlighter", ITEM_HIGHLIGHTER_NAME, "1.3.7", "Item Highlighter",
     "Highlight equipment matching the active profile in visible inventory, stash and shop grids.")
 
 namespace items {
