@@ -2,9 +2,12 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 RU_FALLBACK = {
+    "+20% to Maximum Quality": "+20% к максимальному качеству",
+    "+25% to Maximum Quality": "+25% к максимальному качеству",
     "#% increased Expedition Explosive Area of Effect in Map": "#% увеличение области действия взрывчатки Экспедиции на карте",
     "Expeditions contain 1 Vaal Relic in Map": "Экспедиции на карте содержат 1 реликвию ваал",
 }
@@ -14,8 +17,8 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
-def names(resources, locale):
-    prefix = "balance/baseitemtypes/"
+def names(resources, locale, table="baseitemtypes"):
+    prefix = f"balance/{table}/"
     result = {}
     for row in read(resources / "text" / locale / "catalog.json")["entries"]:
         for source in row[-1] if isinstance(row[-1], list) else ():
@@ -25,6 +28,41 @@ def names(resources, locale):
 
 
 DEFENCE_CATEGORIES = {"Body Armours", "Gloves", "Boots", "Helmets"}
+
+ABYSS_RU = {
+    "MapAbyssalOverrun": "В области # дополнительных Бездн. Область захвачена Бездной. Из Бездн появляются 3 дополнительных редких монстра",
+    "MapAbyssalAdditionalPits": "В области можно встретить дополнительных Бездн: #",
+    "MapAbyssalIncreasedAbyssMonsters": "Из Бездн появляется на #% больше монстров",
+    "MapAbyssalAbyssMonsterExperience": "Монстры Бездны дают на #% больше опыта",
+    "MapAbyssCracksAlwaysLeadToDepths": "Бездны ведут в глубины Бездны",
+    "MapAbyssAlwaysContainsBoss": "Бездны ведут к боссу Бездны",
+    "MapAbyssCracksAllMagicMonsterChance": "Трещины Бездны с шансом #%, а провалы с шансом #% порождают только волшебных или более редких монстров",
+    "MapAbyssDifficultyRewardIncreasePerPit": "С каждым закрытым провалом увеличиваются сила монстров Бездны и награда за них",
+    "MapAbyssContainsHarvester": "В области есть дополнительная королева инкубатора",
+    "MapAbyssRareMonstersAbyssalModifier": "У изначальных редких монстров в области есть 1 дополнительное свойство Бездны",
+    "MapAbyssGuaranteeRewards": "Провалы Бездны в области всегда содержат награды",
+    "MapAbyssModManaSiphonGround": "Область содержит участки вытягивающей ману земли",
+    "MapAbyssRareMonstersSoulEater": "Изначальные редкие монстры поглощают души убитых рядом монстров. Игроки крадут поглощённые души при убийстве этих редких монстров",
+    "MapAbyssVines": "При нанесении удара монстры накладывают 1 цепкую лиану",
+    "MapAbyssActionSpeed": "У игроков на 3% меньше скорости передвижения и применения умений за каждое недавно использованное умение",
+    "MapAbyssDamageRotation": "Игроки и их приспешники не наносят урон в течение 3 из каждых 10 секунд",
+    "MapAbyssMarkedForDeath": "После убийства редкого или уникального монстра игроки обрекаются на смерть на 10 секунд",
+}
+
+
+def add_abyss_mods(entry, mod_tags, mods):
+    for key, mod in mods.items():
+        if mod["domain"] != "desecrated" or not key.startswith("MapAbyss") or not mod.get("text"):
+            continue
+        text = re.sub(r"\[(?:[^\]|]+\|)?([^\]]+)\]", r"\1", mod["text"])
+        text = re.sub(r"\(\d+-\d+\)", "#", text).replace("\n", " · ")
+        stats = mod["stats"][:max(1, min(2, text.count("#")))]
+        mod_tags[key] = set()
+        entry["mods"][key] = {
+            "text": [text, ABYSS_RU.get(key, text)], "icon": "MapAbyss", "affix": mod["generation_type"],
+            "stats": [s["id"] for s in stats],
+            "tiers": {key: [1, None, [mod["name"]], [[s["min"], s["max"]] for s in stats]]},
+        }
 
 
 def defence_mask(item):
@@ -40,6 +78,97 @@ def defence_mask(item):
     return 0
 
 
+def can_spawn(mod, tags):
+    return next((row["weight"] for row in mod["spawn_weights"] if row["tag"] in tags), 0) > 0
+
+
+def plain_text(text):
+    return re.sub(r"\[(?:[^\]|]+\|)?([^\]]+)\]", r"\1", text)
+
+
+def stat_translations(resources, mods):
+    stats = {stat["id"] for mod in mods.values() for stat in mod["stats"]}
+    source = resources / "autocraft/descriptions/stat_descriptions.csd"
+    templates = {}
+    placeholder = re.compile(r"\{(\d+)(?::[^}]+)?\}")
+    for block in source.read_text(encoding="utf-16").split("description\n")[1:]:
+        header, _, body = block.strip().partition("\n")
+        stat_ids = stats.intersection(header.split()[1:])
+        if not stat_ids:
+            continue
+        english = body.split('lang "', 1)[0]
+        russian = body.partition('lang "Russian"')[2].split('lang "', 1)[0]
+        en_rows, ru_rows = (dict(re.findall(r'^\s*([^"\n]+?)\s+"([^"\n]+)"', txt, re.M))
+                            for txt in (english, russian))
+        for condition, english_text in en_rows.items():
+            if condition not in ru_rows:
+                continue
+            english_text = plain_text(english_text).replace("{}", "{0}").replace(r"\n", "\n")
+            pieces = placeholder.split(english_text)
+            number = r"-?\d+(?:\.\d+)?"
+            pattern = "".join(re.escape(piece) if i % 2 == 0 else rf"([+-]?(?:#|\({number}-{number}\)|\d+(?:\.\d+)?))"
+                              for i, piece in enumerate(pieces))
+            ru_text = plain_text(ru_rows[condition]).replace("{}", "{0}").replace(r"\n", "\n")
+            template = (re.compile(pattern), pieces[1::2], ru_text)
+            for stat_id in stat_ids:
+                templates.setdefault(stat_id, []).append(template)
+    return templates
+
+
+def translated_stat(mod, templates, english):
+    def translate(line):
+        for stat in mod["stats"]:
+            for pattern, indices, text in templates.get(stat["id"], ()):
+                if match := pattern.fullmatch(line):
+                    values = dict(zip(indices, match.groups()))
+                    return re.sub(r"\{(\d+)(?::[^}]+)?\}", lambda m: values[m[1]], text)
+        return None
+
+    translated = translate(english)
+    if translated is None:
+        translated = "\n".join(translate(line) or RU_FALLBACK.get(line, line) for line in english.splitlines())
+    return translated
+
+
+def desecrated_label(mod, templates):
+    english = plain_text(re.sub(r"\(-?\d+(?:\.\d+)?--?\d+(?:\.\d+)?\)", "#", mod["text"]))
+    russian = translated_stat(mod, templates, english)
+    return [" · ".join(english.splitlines()) + " · Desecrated",
+            " · ".join(russian.splitlines()) + " · Очернённое"]
+
+
+DISPLAY_DIVISORS = {
+    "generate_x_charges_for_charms_per_minute": 60, "generate_x_charges_for_life_flasks_per_minute": 60,
+    "generate_x_charges_for_mana_flasks_per_minute": 60, "life_regeneration_rate_per_minute_%": 60,
+    "base_thorns_critical_strike_chance": 100, "fire_spell_additional_critical_strike_chance_permyriad": 100,
+    "dodge_roll_base_travel_distance": 10,
+}
+
+
+def add_desecrated_gear(entry, items, mod_tags, gear_mods, templates, affix_names, category):
+    base_tags = {frozenset(items[path]["tags"]) for path in entry["bases"]}
+    for key, mod in gear_mods.items():
+        extra = set()
+        if any(w["tag"] == "breach_desecration" for w in mod["spawn_weights"]):
+            if category not in ("Amulets", "Belts", "Rings"):
+                continue
+            extra.add("breach_desecration")
+        if not any(can_spawn(mod, tags | extra) for tags in base_tags):
+            continue
+        stats = mod["stats"][:2]
+        ru_affix = affix_names.get(key, "")
+        names_for_tier = [mod["name"], *(re.findall(r"\{([^{}]+)\}", ru_affix) or [ru_affix])]
+        block = entry["mods"][key] = {
+            "text": desecrated_label(mod, templates), "icon": "MapAbyss", "affix": mod["generation_type"], "desecrated": True,
+            "stats": [s["id"] for s in stats],
+            "tiers": {key: [1, None, list(dict.fromkeys(names_for_tier)), [[s["min"], s["max"]] for s in stats]]},
+        }
+        units = [DISPLAY_DIVISORS.get(s["id"], 1) * (-1 if s["max"] < 0 else 1) for s in stats]
+        if any(value != 1 for value in units):
+            block["divisors"] = (units + [1, 1])[:2]
+        mod_tags[key] = extra
+
+
 def add_mod_pools(entry, items, mod_tags, mods):
     bases_by_tags = {}
     for path in entry["bases"]:
@@ -49,20 +178,108 @@ def add_mod_pools(entry, items, mod_tags, mods):
         allowed = []
         for key, block in entry["mods"].items():
             active_tags = tags | mod_tags[key]
-            if any(next((w["weight"] for w in mods[id]["spawn_weights"]
-                         if w["tag"] in active_tags), 0) > 0 for id in block["tiers"]):
+            if any(can_spawn(mods[id], active_tags) for id in block["tiers"]):
                 allowed.append(key)
         pools.setdefault(tuple(allowed), []).extend(paths)
     entry["pools"] = [{"bases": paths, "mods": keys} for keys, paths in pools.items()]
 
 
+TABLET_ICONS = {
+    "TowerExperienceGainIncrease": "experience", "TowerDroppedGoldIncrease": "gold",
+    "TowerPackSizeIncrease": "packsize", "TowerDroppedItemRarityIncrease": "itemrarity",
+    "TowerRareChestCount": "rarechest", "TowerMagicPackIncrease": "magicmonsters",
+    "TowerMonsterRarityIncrease": "monsterrarity", "TowerRarePackIncrease": "raremonsters",
+    "TowerMonsterEffectiveness": "effectiveness", "TowerMapDroppedMapsIncrease": "waystones",
+    "TowerMapAdditionalModifier": "randommodifier", "TowerMapAdditionalUniqueMonsterModifier": "uniquemodifier",
+    "TowerAbyssDepths": "abyssaldepths",
+    "TowerExpeditionChanceForVerisiumRemnant": "expeditionremnant",
+    "TowerExpedition2RunicModPassover": "expeditionremnant",
+    "TowerExpeditionIncreasedVerisium": "expeditionremnant",
+    "TowerAbyss": "abyss", "TowerBreach": "breach", "TowerDelirium": "delirium",
+    "TowerExpedition": "expedition", "TowerIncursion": "incursion", "TowerRitual": "ritual",
+    "TowerMapBoss": "mapboss", "TowerAdditionalAzmeriWisp": "azmerispirit",
+    "TowerAdditionalSpirit": "azmerispirit", "TowerStoneCircle": "stonecircle",
+    "TowerAdditionalStoneCircle": "stonecircle", "TowerAdditionalExile": "rogueexile",
+    "TowerAdditionalEssence": "essence", "TowerAdditionalShrine": "shrine",
+    "TowerAdditionalStrongbox": "strongbox",
+}
+
+
+def tablet_icon(mod_id):
+    return next((icon for prefix, icon in TABLET_ICONS.items() if mod_id.startswith(prefix)), None)
+
+
+def base_stats(item, mods):
+    p = item["properties"]
+    lines = [[], []]
+
+    def add(en, ru, value):
+        lines[0].append(f"{en}: {value}")
+        lines[1].append(f"{ru}: {value}")
+
+    def span(low, high):
+        return str(low) if low == high else f"{low}–{high}"
+
+    if p.get("attack_time"):
+        local = {s["id"]: s["min"] for key in item["implicits"] for s in mods[key]["stats"]}
+        elements = (("fire", "Fire", "огонь"), ("cold", "Cold", "холод"),
+                    ("lightning", "Lightning", "молния"), ("chaos", "Chaos", "хаос"))
+        base = span(p["physical_damage_min"], p["physical_damage_max"])
+        converted = [(en, ru, percent) for tag, en, ru in elements
+                     if (percent := local.get(f"local_weapon_implicit_hidden_%_base_damage_is_{tag}"))]
+        if converted:
+            add("Base damage", "Базовый урон", base)
+            for en, ru, percent in converted:
+                add(f"Base damage as {en}", f"Доля базового урона ({ru})", f"{percent}%")
+        else:
+            add("Physical damage", "Физический урон", base)
+        for tag, en, ru in elements:
+            low, high = (local.get(f"local_weapon_implicit_hidden_added_{end}_{tag}_damage")
+                         for end in ("minimum", "maximum"))
+            if low is not None and high is not None:
+                add(f"{en} damage", f"Урон ({ru})", span(low, high))
+        if p.get("critical_strike_chance") is not None:
+            add("Critical hit chance", "Шанс критического удара", f"{p['critical_strike_chance'] / 100:g}%")
+        add("Attacks per second", "Атак в секунду", f"{1000 / p['attack_time']:.2f}")
+    for key, en, ru in (("armour", "Armour", "Броня"), ("evasion", "Evasion", "Уклонение"),
+                        ("energy_shield", "Energy shield", "Энергетический щит"), ("ward", "Runic ward", "Рунический барьер")):
+        if (value := p.get(key)) and value["max"]:
+            add(en, ru, span(value["min"], value["max"]))
+    if p.get("block"):
+        add("Block chance", "Шанс блока", f"{p['block']}%")
+    req = item.get("requirements") or {}
+    for lang in (0, 1):
+        parts = []
+        if req.get("level"):
+            parts.append(("Level " if lang == 0 else "уровень ") + str(req["level"]))
+        for key, en, ru in (("strength", "Str", "силы"), ("dexterity", "Dex", "ловкости"), ("intelligence", "Int", "интеллекта")):
+            if req.get(key):
+                parts.append(f"{req[key]} {ru if lang else en}")
+        if parts:
+            if lines[lang]:
+                lines[lang].append("")
+            lines[lang].append(("Требуется: " if lang else "Requires: ") + ", ".join(parts))
+    return ["\n".join(rows) for rows in lines]
+
+
 def generate(resources, base_items, mod_export):
     folder = resources / "mod_categories"
+    waystone_icons = {path.stem for path in Path(__file__).with_name("icons").glob("Map*.png")}
+    equipment_icons = {stat: icon for icon, stats in read(Path(__file__).with_name("equipment_icons.json")).items()
+                       for stat in stats}
     local = read(resources / "autocraft/i18n/ru.json")
     index = read(folder / "base_index.min.json")
     en, ru = names(resources, "en"), names(resources, "ru")
     result = {"format": 2, "categories": {}}
     items, mods = read(base_items), read(mod_export)
+    gear_mods = {key: mod for key, mod in mods.items() if mod["domain"] == "desecrated"
+                 and mod["generation_type"] in ("prefix", "suffix") and not key.startswith("Map")
+                 and mod.get("text")}
+    implicit_ids = {key for base in index for key in items[base]["implicits"]}
+    templates = stat_translations(resources, {**gear_mods, **{key: mods[key] for key in implicit_ids}})
+    art = {path: slot for slot, path in enumerate(read(Path(__file__).with_name("base_art.json")))}
+    details = result["baseDetails"] = {}
+    affix_names = names(resources, "ru", "mods")
     for path in sorted(folder.glob("*.json")):
         if path.name == "base_index.min.json":
             continue
@@ -72,8 +289,31 @@ def generate(resources, base_items, mod_export):
         result["categories"][cat] = entry
         for base, category in sorted(index.items()):
             if category == cat:
-                short = base.rsplit("/", 1)[-1]
-                entry["bases"][base] = [en.get(base, short), ru.get(base, en.get(base, short))]
+                item = items[base]
+                name = en.get(base, item["name"]).removeprefix("[DNT] ")
+                entry["bases"][base] = [name, ru.get(base, name).removeprefix("[DNT] ")]
+                if item["name"].startswith("Runeforged "):
+                    continue
+                sprite = item["visual_identity"]["dds_file"].removesuffix(".dds") + ".png"
+                lines = [[], []]
+                for key in item["implicits"]:
+                    mod = mods[key]
+                    if mod.get("text"):
+                        text = plain_text(mod["text"])
+                        lines[0].append(text)
+                        lines[1].append(translated_stat(mod, templates, text))
+                skills = item.get("skills_granted") or []
+                if skills:
+                    for locale, lookup in enumerate((en, ru)):
+                        skill_names = [lookup.get(skill, items[skill]["name"]).removeprefix("[DNT] ") for skill in skills]
+                        heading = (("Grants skill: ", "Дарует умение: ") if len(skills) == 1
+                                   else ("Possible skills: ", "Возможные умения: "))
+                        lines[locale].append(heading[locale] + ", ".join(skill_names))
+                if description := item["properties"].get("description"):
+                    for locale in lines:
+                        locale.append(plain_text(description))
+                details[base] = [art[sprite], (item.get("requirements") or {}).get("level") or 0,
+                                 ["\n".join(locale) for locale in lines], base_stats(item, mods)]
         if cat in DEFENCE_CATEGORIES:
             entry["defences"] = {base: defence_mask(items[base]) for base in entry["bases"]}
         mod_tags = {}
@@ -96,6 +336,22 @@ def generate(resources, base_items, mod_export):
                 for t in rows:
                     names_for_tier = [t.get("name", "")] + list(local["affixes"].get(str(t["hash32"]), []))
                     block["tiers"][t["id"]] = [t["tier"], t["hash32"], names_for_tier, t.get("values", [])[:2]]
+        if cat == "Waystones":
+            for block in entry["mods"].values():
+                families = {tier_id.rstrip("0123456789") for tier_id in block["tiers"]}
+                if len(families) == 1 and (family := families.pop()) in waystone_icons:
+                    block["icon"] = family
+            add_abyss_mods(entry, mod_tags, mods)
+        elif cat == "Tablet":
+            for block in entry["mods"].values():
+                icons = {tablet_icon(tier_id) for tier_id in block["tiers"]}
+                if len(icons) == 1 and (icon := icons.pop()):
+                    block["icon"] = icon
+        else:
+            for block in entry["mods"].values():
+                if block["stats"] and (icon := equipment_icons.get(block["stats"][0])):
+                    block["icon"] = icon
+            add_desecrated_gear(entry, items, mod_tags, gear_mods, templates, affix_names, cat)
         add_mod_pools(entry, items, mod_tags, mods)
         by_label = {}
         for mod in entry["mods"].values():
@@ -107,6 +363,7 @@ def generate(resources, base_items, mod_export):
                 affix = mod["affix"]
                 mod["text"][0] += " · " + affix
                 mod["text"][1] += " · " + {"prefix": "префикс", "suffix": "суффикс"}.get(affix, affix)
+    result["uniqueItems"] = read(Path(__file__).with_name("unique_items.json"))
     return result
 
 

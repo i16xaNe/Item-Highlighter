@@ -9,15 +9,26 @@
 namespace items {
 using json = nlohmann::json;
 inline constexpr char anyType[] = "Any";
+enum class ModRole { Required, Additional, Dangerous };
 struct Condition {
     std::string mod;
     int tier = 0;
     bool useMin = false;
     float minimum = 0;
     int component = 0;
-    bool additional = false, enabled = true;
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(Condition, mod, tier, useMin, minimum, component, additional,
-                                                enabled)
+    ModRole role = ModRole::Required;
+    bool enabled = true;
+    NLOHMANN_DEFINE_TYPE_INTRUSIVE_ONLY_SERIALIZE(Condition, mod, tier, useMin, minimum, component, role, enabled)
+    friend void from_json(const json& j, Condition& c) {
+        c.mod = j.value("mod", std::string{});
+        c.tier = j.value("tier", 0);
+        c.useMin = j.value("useMin", false);
+        c.minimum = j.value("minimum", 0.f);
+        c.component = j.value("component", 0);
+        c.enabled = j.value("enabled", true);
+        int role = j.value("role", j.value("additional", false) ? 1 : 0);
+        c.role = role >= 0 && role <= 2 ? static_cast<ModRole>(role) : ModRole::Required;
+    }
 };
 struct Criterion {
     std::string mod;
@@ -45,9 +56,27 @@ struct Rule {
     int minFreePrefixes = 0, minFreeSuffixes = 0;
     int color = 0x5BB1FF;
     int additionalColor = 0xFFB020;
+    int minDangerous = 1, dangerColor = 0xFF0000;
     bool markBest = false;
     std::vector<Criterion> criteria;
+    std::string name;
+    std::string uniqueItem;
+    void removeCriterionMod(const std::string& id) {
+        std::erase_if(criteria, [&](Criterion& key) {
+            if (!key.group())
+                return key.mod == id;
+            key.members.erase(id);
+            return key.members.empty();
+        });
+    }
+    bool isUnique() const {
+        return rarity == 3;
+    }
+    bool usesLevelFilters() const {
+        return !isUnique() && category != "Waystones" && category != "Tablet";
+    }
     void clampMinima() {
+        minDangerous = std::clamp(minDangerous, 0, maxMods);
         minRequired = std::clamp(minRequired, 0, maxMods);
         minAdditional = std::clamp(minAdditional, 0, maxMods - minRequired);
         minFreePrefixes = std::clamp(minFreePrefixes, 0, maxFreePerSide);
@@ -55,9 +84,10 @@ struct Rule {
     }
     NLOHMANN_DEFINE_TYPE_INTRUSIVE_ONLY_SERIALIZE(Rule, category, bases, level, minRequired, minAdditional,
                                                   enabled, conditions, maxLevel, rarity, minItemLevel, minFreePrefixes,
-                                                  minFreeSuffixes, color, additionalColor, markBest, criteria)
+                                                  minFreeSuffixes, color, additionalColor, markBest, criteria, minDangerous, dangerColor, name, uniqueItem)
     friend void from_json(const json& j, Rule& rule) {
         Rule r;
+        r.name = j.value("name", std::string{});
         r.category = j.value("category", std::string("Boots"));
         if (j.contains("bases"))
             j.at("bases").get_to(r.bases);
@@ -75,9 +105,13 @@ struct Rule {
             r.minRequired = std::clamp(j.value("needed", 1), 1, static_cast<int>(r.conditions.size()));
         r.minAdditional = j.value("minAdditional", r.minAdditional);
         r.rarity = j.value("rarity", r.rarity);
+        if (r.rarity == 3)
+            r.uniqueItem = j.value("uniqueItem", std::string{});
         r.minFreePrefixes = j.value("minFreePrefixes", 0);
         r.minFreeSuffixes = j.value("minFreeSuffixes", 0);
         r.color = j.value("color", r.color);
+        r.minDangerous = j.value("minDangerous", r.minDangerous);
+        r.dangerColor = j.value("dangerColor", r.dangerColor);
         r.additionalColor = j.value("additionalColor", r.additionalColor);
         r.markBest = j.value("markBest", false);
         r.criteria = j.value("criteria", r.criteria);
@@ -101,7 +135,7 @@ struct Settings {
         boots.minRequired = 2;
         boots.conditions = {
             {"2820036dfd3555722e49", 2}, {"422fc325c9dfed8751c9", 1, true, 100}, {"fd89623805956aeacfcd"}};
-        boots.conditions.back().additional = true;
+        boots.conditions.back().role = ModRole::Additional;
         return {2, 0, 0, {{ru ? "Эндгейм" : "Endgame", {boots}}}};
     }
     void validate() {
@@ -118,6 +152,8 @@ struct Settings {
                     r.rarity = -1;
                 if (r.color < 0 || r.color > 0xFFFFFF)
                     r.color = Rule{}.color;
+                if (r.dangerColor < 0 || r.dangerColor > 0xFFFFFF)
+                    r.dangerColor = Rule{}.dangerColor;
                 if (r.additionalColor < 0 || r.additionalColor > 0xFFFFFF)
                     r.additionalColor = Rule{}.additionalColor;
                 std::set<std::string> keys;
@@ -131,8 +167,11 @@ struct Settings {
                     return !keys.contains(c.mod) || !seen.insert(c.mod).second;
                 });
                 r.clampMinima();
-                for (auto& c : r.conditions)
+                for (auto& c : r.conditions) {
                     c.component = std::clamp(c.component, 0, 1);
+                    if (c.role == ModRole::Dangerous && r.category != "Waystones")
+                        c.role = ModRole::Required;
+                }
             }
     }
 };

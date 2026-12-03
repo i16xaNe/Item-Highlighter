@@ -159,18 +159,31 @@ class Scanner {
         MatchedShopItems matchedDetails;
         auto now = Clock::now();
         std::erase_if(cache, [&](auto& kv) { return now - kv.second.readAt > std::chrono::seconds(6); });
+        std::vector<size_t> dangerRules;
+        for (size_t i = 0; i < p.rules.size(); ++i) {
+            const auto& r = p.rules[i];
+            if (r.enabled && r.category == "Waystones" && r.minDangerous > 0 &&
+                std::any_of(r.conditions.begin(), r.conditions.end(), [](const Condition& c) {
+                    return c.enabled && c.role == ModRole::Dangerous;
+                }))
+                dangerRules.push_back(i);
+        }
         size_t start = visible.empty() ? 0 : cursor % visible.size();
         int reads = 0;
         for (size_t step = 0; step < visible.size(); ++step) {
             const auto& v = visible[(start + step) % visible.size()];
             auto& item = *v.item;
             std::optional<ItemDetails> vendorDetails;
-            for (size_t ri = 0; ri < p.rules.size(); ++ri) {
+            const size_t dangerCount = *v.key == "Waystones" ? dangerRules.size() : 0;
+            for (size_t pass = 0; pass < dangerCount + p.rules.size(); ++pass) {
+                const bool checkDanger = pass < dangerCount;
+                const size_t ri = checkDanger ? dangerRules[pass] : pass - dangerCount;
                 const auto& r = p.rules[ri];
                 if (!candidate(r, *v.key, v.path, level))
                     continue;
                 const ItemDetails* details = nullptr;
-                const bool needsDetails = r.minItemLevel > 0 || r.rarity >= 0 || r.minFreePrefixes || r.minFreeSuffixes ||
+                const int minItemLevel = r.usesLevelFilters() ? r.minItemLevel : 0;
+                const bool needsDetails = checkDanger || minItemLevel > 0 || r.rarity >= 0 || r.minFreePrefixes || r.minFreeSuffixes ||
                                           (!r.conditions.empty() && (r.minRequired || r.minAdditional ||
                                                                      (r.markBest && !r.criteria.empty())));
                 if (v.npc && needsDetails) {
@@ -191,13 +204,21 @@ class Scanner {
                                       .first;
                             ++reads;
                             cursor = start + step + 1;
-                        } else if (!current)
+                        } else if (!current) {
+                            if (checkDanger)
+                                break;
                             continue;
+                        }
                     }
                     details = &pos->second.details;
                 }
-                if (details) {
-                    if (r.minItemLevel > 0 && details->itemLevel < r.minItemLevel)
+                auto unique = catalog->selectedUnique(r);
+                if (!r.uniqueItem.empty() && (!unique || !details || details->rarity != 3 ||
+                                              !unique->matches(v.path, details->uniqueName)))
+                    continue;
+                const auto& mods = unique ? unique->modifiers : *v.cat;
+                if (details && !checkDanger) {
+                    if (minItemLevel > 0 && details->itemLevel < minItemLevel)
                         continue;
                     if (r.rarity >= 0 && r.rarity != details->rarity)
                         continue;
@@ -207,9 +228,15 @@ class Scanner {
                 }
                 static const std::vector<Roll> noRolls;
                 Rank rank;
-                auto color = matchColor(r, *v.cat, details ? details->rolls : noRolls,
-                                        r.markBest && !r.criteria.empty() ? &rank : nullptr,
-                                        r.category == anyType ? &all->second : v.cat);
+                std::optional<int> color;
+                if (checkDanger) {
+                    if (matchesDanger(r, mods, details->rolls))
+                        color = r.dangerColor;
+                } else {
+                    color = matchColor(r, mods, details ? details->rolls : noRolls,
+                                       r.markBest && !r.criteria.empty() ? &rank : nullptr,
+                                       !unique && r.category == anyType ? &all->second : &mods);
+                }
                 if (!color)
                     continue;
                 auto& target = v.npc ? shopMatches : out.boxes;

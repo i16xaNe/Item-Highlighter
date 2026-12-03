@@ -7,10 +7,12 @@
 #include <unordered_map>
 
 namespace items {
+inline constexpr char uniqueModIcon[] = "UniqueModDot";
 using Text = std::array<std::string, 2>;
 
 struct ModType {
     Text text;
+    std::string icon;
     std::map<std::string, int> byId;
     std::unordered_map<uint32_t, int> byHash;
     std::set<int> tiers;
@@ -23,6 +25,8 @@ struct ModType {
     std::vector<Range> ranges;
     int generation = 0;
     int values = 1;
+    bool desecrated = false;
+    std::array<float, 2> divisors{1, 1};
 };
 struct Category {
     std::string ru;
@@ -36,6 +40,40 @@ struct Category {
     std::unordered_map<uint32_t, int> sidesByHash;
 };
 struct Catalog {
+    struct BaseDetails {
+        int sprite, level;
+        Text description;
+        Text stats;
+    };
+    struct UniqueItem {
+        Text name, description, details;
+        int sprite = -1;
+        std::set<std::string> bases;
+        Category modifiers;
+        bool partial = false;
+
+        bool matches(const std::string& path, const std::string& itemName) const {
+            return !itemName.empty() && bases.contains(path) && (itemName == name[0] || itemName == name[1]);
+        }
+    };
+    std::map<std::string, UniqueItem> uniques;
+    const UniqueItem* selectedUnique(const Rule& rule) const {
+        if (rule.rarity != 3 || rule.uniqueItem.empty())
+            return nullptr;
+        auto found = uniques.find(rule.uniqueItem);
+        return found == uniques.end() ? nullptr : &found->second;
+    }
+    const Category& modifiersFor(const Rule& rule, const Category& fallback) const {
+        auto unique = selectedUnique(rule);
+        return unique ? unique->modifiers : fallback;
+    }
+    bool offersUnique(const UniqueItem& unique, const Rule& rule) const {
+        const auto& category = categories.at(rule.category);
+        return std::any_of(unique.bases.begin(), unique.bases.end(), [&](const auto& path) {
+            return category.bases.contains(path) && (rule.bases.empty() || rule.bases.contains(path));
+        });
+    }
+    std::unordered_map<std::string, BaseDetails> baseDetails;
     std::map<std::string, Category> categories;
     std::unordered_map<std::string, std::string> categoryOfBase;
     std::unordered_map<std::string, std::string> categoryByFolder;
@@ -45,6 +83,12 @@ struct Catalog {
 
     std::set<std::string> availableMods(const Rule& rule) const {
         const auto& category = categories.at(rule.category);
+        if (auto unique = selectedUnique(rule)) {
+            std::set<std::string> keys;
+            for (const auto& [key, mod] : unique->modifiers.mods)
+                keys.insert(key);
+            return keys;
+        }
         std::set<size_t> pools;
         if (rule.bases.empty())
             pools.insert(category.poolIds.begin(), category.poolIds.end());
@@ -69,6 +113,10 @@ struct Catalog {
         if (file.at("format") != 2)
             throw std::runtime_error("catalog format");
         Catalog result;
+        if (file.contains("baseDetails"))
+            for (const auto& [id, row] : file.at("baseDetails").items())
+                result.baseDetails.emplace(id, BaseDetails{row.at(0).get<int>(), row.at(1).get<int>(),
+                                           row.at(2).get<Text>(), row.size() > 3 ? row.at(3).get<Text>() : Text{}});
         for (auto& [key, data] : file.at("categories").items()) {
             auto& category = result.categories[key];
             data.at("ru").get_to(category.ru);
@@ -99,6 +147,10 @@ struct Catalog {
             for (auto& [modId, def] : data.at("mods").items()) {
                 auto& mod = category.mods[modId];
                 def.at("text").get_to(mod.text);
+                mod.desecrated = def.value("desecrated", false);
+                if (def.contains("divisors"))
+                    def.at("divisors").get_to(mod.divisors);
+                mod.icon = def.value("icon", def.value("abyss", false) ? "abyss" : "");
                 mod.values = std::clamp(static_cast<int>(def.at("stats").size()), 1, 2);
                 mod.generation = def.value("affix", "") == "prefix" ? 1 : 2;
                 if (!def.at("stats").empty()) {
@@ -108,10 +160,12 @@ struct Catalog {
                 for (auto& [id, row] : def.at("tiers").items()) {
                     int tier = row.at(0).get<int>();
                     mod.byId[id] = tier;
-                    auto hash = row.at(1).get<uint32_t>();
-                    mod.byHash[hash] = tier;
                     category.sidesById[id] |= mod.generation;
-                    category.sidesByHash[hash] |= mod.generation;
+                    if (!row.at(1).is_null()) {
+                        auto hash = row.at(1).get<uint32_t>();
+                        mod.byHash[hash] = tier;
+                        category.sidesByHash[hash] |= mod.generation;
+                    }
                     mod.tiers.insert(tier);
                     if (row.size() >= 4) {
                         for (const auto& text : row[2]) {
@@ -188,6 +242,28 @@ struct Catalog {
             }
         }
         result.categories.emplace(anyType, std::move(all));
+        if (file.contains("uniqueItems"))
+            for (auto& [slug, entry] : file.at("uniqueItems").items()) {
+                auto& item = result.uniques[slug];
+                item.partial = entry.value("partial", false);
+                entry.at("name").get_to(item.name);
+                item.sprite = entry.value("sprite", -1);
+                item.description = entry.value("description", Text{});
+                item.details = entry.value("details", Text{});
+                entry.at("bases").get_to(item.bases);
+                for (auto& [id, row] : entry.at("mods").items()) {
+                    auto& mod = item.modifiers.mods["unique/" + id];
+                    row.at("text").get_to(mod.text);
+                    mod.icon = uniqueModIcon;
+                    mod.generation = 3;
+                    for (const auto& alias : row.at("ids"))
+                        mod.byId.emplace(alias.get<std::string>(), 0);
+                    const auto& units = row.at("divisors");
+                    mod.values = std::min<int>(2, static_cast<int>(units.size()));
+                    for (int i = 0; i < mod.values; ++i)
+                        mod.divisors[i] = units[i].get<float>();
+                }
+            }
         return result;
     }
 };

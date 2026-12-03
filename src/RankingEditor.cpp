@@ -78,6 +78,8 @@ void Highlighter::groupMemberList(const Category& cat, const Rule& rule, const C
             {pos.x + indent * .4f, pos.y + ImGui::GetTextLineHeight() * .5f}, std::max(1.5f, indent * .12f),
             ImGui::GetColorU32(ImGuiCol_TextDisabled));
         ImGui::Indent(indent);
+        if (auto mod = cat.mods.find(condition.mod); mod != cat.mods.end())
+            modIconBeforeText(mod->second.icon);
         ImGui::TextWrapped("%s", line.c_str());
         if (shortName)
             PluginUi::Tip(full);
@@ -99,6 +101,7 @@ void Highlighter::groupPopup(Rule& r, const Category& cat, const std::vector<Cho
     for (const auto& opt : choices) {
         bool selected = groupDraft.members.contains(opt.id);
         ImGui::PushID(opt.id.c_str());
+        modIconBeforeText(opt.icon);
         if (ImGui::Checkbox(opt.label.c_str(), &selected)) {
             if (selected)
                 groupDraft.members.insert(opt.id);
@@ -146,9 +149,9 @@ void Highlighter::rankingEditor(Rule& r, const Category& cat) {
         tr("Use the next criterion to break a tie.", "При равенстве учитывается следующая строка."));
     std::vector<Choice> choices;
     for (const auto& c : r.conditions) {
-        if (!c.enabled || !cat.mods.contains(c.mod))
+        if (!c.enabled || c.role == ModRole::Dangerous || !cat.mods.contains(c.mod))
             continue;
-        choices.push_back({c.mod, criterionName(cat, c.mod)});
+        choices.push_back({c.mod, criterionName(cat, c.mod), cat.mods.at(c.mod).icon});
     }
     auto available = [&](const std::string& current) {
         std::vector<Choice> options;
@@ -205,6 +208,10 @@ void Highlighter::rankingEditor(Rule& r, const Category& cat) {
                 groupMemberList(cat, r, key);
             } else {
                 std::string label = criterionName(cat, key.mod);
+                if (auto mod = cat.mods.find(key.mod); mod != cat.mods.end() && !mod->second.icon.empty()) {
+                    modIconBeforeText(mod->second.icon);
+                    ImGui::SetNextItemWidth(-1);
+                }
                 if (std::none_of(choices.begin(), choices.end(),
                                  [&](const Choice& c) { return c.id == key.mod; }))
                     label += tr(" (inactive)", " (выкл.)");
@@ -219,10 +226,12 @@ void Highlighter::rankingEditor(Rule& r, const Category& cat) {
             const bool inlineOrder =
                 compact && ImGui::GetContentRegionAvail().x >= modeWidth + gap + orderWidth;
             ImGui::SetNextItemWidth(compact ? std::min(modeWidth, ImGui::GetContentRegionAvail().x) : -1.f);
+            ImGui::BeginDisabled(!r.uniqueItem.empty());
             if (PluginUi::Combo("##mode", mode, {tr("By value", "По значению"), tr("By tier", "По тиру")})) {
                 key.byTier = mode == 1;
                 changed();
             }
+            ImGui::EndDisabled();
             if (key.group() && ImGui::IsItemHovered()) {
                 if (key.byTier) {
                     int n = groupTierCeiling(key, cat);
@@ -341,7 +350,7 @@ void Highlighter::rankingPreview(const Rule& r, const Category& cat) {
                 drawStar(dl, {pos.x + size * .5f, pos.y + size * .5f}, size * .38f);
             ImGui::Dummy({size, size});
             ImGui::SameLine();
-            ImGui::TextWrapped("%s", baseName(cat, box->base).c_str());
+            ImGui::TextWrapped("%s", baseName(catalog.categories.at(r.category), box->base).c_str());
             ImGui::TextDisabled("%s", scopeNames[box->scope]);
         }
     for (size_t i = 0; i < r.criteria.size(); ++i) {

@@ -21,9 +21,16 @@ inline bool fits(const ModType::Range& range, const Roll& roll) {
             return false;
     return true;
 }
+inline float displayRollValue(const ModType& type, const Roll& roll, int component) {
+    float value = roll.values.at(component), divisor = type.divisors.at(component);
+    return divisor == 1 ? value : std::round(value / divisor * 100.f) / 100.f;
+}
 inline bool accepts(const Category& category, const ModType& type, const Condition& c, const Roll& roll,
                     int* matchedTier = nullptr) {
-    if (c.useMin && !(roll.values.at(c.component) >= c.minimum))
+    if (type.generation == 3 && (!roll.explicitMod || !type.byId.contains(roll.id) ||
+                                 (c.useMin && c.component >= type.values)))
+        return false;
+    if (c.useMin && !(displayRollValue(type, roll, c.component) >= c.minimum))
         return false;
     auto tierFits = [&](int tier) {
         if (matchedTier)
@@ -34,6 +41,8 @@ inline bool accepts(const Category& category, const ModType& type, const Conditi
         return tierFits(id->second);
     if (auto hash = type.byHash.find(roll.hash); hash != type.byHash.end())
         return tierFits(hash->second);
+    if (type.desecrated && !type.byAffix.contains(roll.affix))
+        return false;
     if ((!roll.id.empty() && roll.id != roll.stat && roll.id != roll.affix) ||
         (roll.hash && category.sidesByHash.contains(roll.hash)) || type.primaryStat.empty() ||
         type.primaryStat != roll.stat || (roll.generation && roll.generation != type.generation))
@@ -45,6 +54,8 @@ inline bool accepts(const Category& category, const ModType& type, const Conditi
         const ModType* chosen = nullptr;
         for (const auto& key : groups) {
             const auto& group = category.mods.at(key);
+            if (group.desecrated && !group.byAffix.contains(roll.affix))
+                continue;
             if (roll.generation && roll.generation != group.generation)
                 continue;
             bool rangeMatch = std::any_of(group.ranges.begin(), group.ranges.end(),
@@ -78,7 +89,7 @@ inline bool accepts(const Category& category, const ModType& type, const Conditi
 }
 inline bool fitsFreeSlots(const Rule& rule, const std::string& categoryKey, const Category& category,
                           int rarity, bool identified, const std::vector<Roll>& rolls) {
-    if (!rule.minFreePrefixes && !rule.minFreeSuffixes)
+    if (rule.isUnique() || (!rule.minFreePrefixes && !rule.minFreeSuffixes))
         return true;
     if (!identified || (rarity != 1 && rarity != 2))
         return false;
@@ -88,7 +99,8 @@ inline bool fitsFreeSlots(const Rule& rule, const std::string& categoryKey, cons
     int prefixCapacity = capacity, suffixCapacity = capacity;
     int prefixes = 0, suffixes = 0, unknown = 0;
     for (const auto& roll : rolls) {
-        if (!roll.explicitMod) {
+        auto catalogMod = category.mods.find(roll.id);
+        if (!roll.explicitMod && (catalogMod == category.mods.end() || !catalogMod->second.desecrated)) {
             bool paired = roll.id.starts_with("RingImplicitPrefixSuffixAllowed") ||
                           roll.id.starts_with("AmuletImplicitPrefixSuffixAllowed");
             auto delta = [&](int component) {
@@ -162,6 +174,24 @@ inline std::optional<std::vector<int>> assignRolls(const Rule& rule, const ModCh
     if (minimum > 0)
         return {};
     return used;
+}
+
+inline bool matchesDanger(const Rule& rule, const Category& category, const std::vector<Roll>& rolls) {
+    if (rule.minDangerous <= 0 || rolls.size() < static_cast<size_t>(rule.minDangerous))
+        return false;
+    ModChoices choices(rolls.size());
+    for (size_t i = 0; i < rule.conditions.size(); ++i) {
+        const auto& c = rule.conditions[i];
+        if (!c.enabled || c.role != ModRole::Dangerous)
+            continue;
+        auto found = category.mods.find(c.mod);
+        if (found == category.mods.end())
+            continue;
+        for (size_t j = 0; j < rolls.size(); ++j)
+            if (accepts(category, found->second, c, rolls[j]))
+                choices[j].push_back(static_cast<int>(i));
+    }
+    return assignRolls(rule, choices, std::vector<unsigned>(rolls.size(), 1), 1, rule.minDangerous).has_value();
 }
 
 struct RankValue {
@@ -261,7 +291,7 @@ inline std::optional<int> matchColor(const Rule& rule, const Category& category,
     RankingHits hits;
     for (int i = 0; i < static_cast<int>(rule.conditions.size()); ++i) {
         const auto& c = rule.conditions[i];
-        if (!c.enabled)
+        if (!c.enabled || c.role == ModRole::Dangerous)
             continue;
         std::vector<const ModType*> definitions;
         auto addDefinition = [&](const std::string& id) {
@@ -275,11 +305,11 @@ inline std::optional<int> matchColor(const Rule& rule, const Category& category,
             addDefinition(c.mod);
         if (definitions.empty())
             continue;
-        if (c.additional)
+        if (c.role == ModRole::Additional)
             ++extraCount;
         else
             ++mainCount;
-        auto& choices = c.additional ? extra : main;
+        auto& choices = c.role == ModRole::Additional ? extra : main;
         std::vector<RankHit>* ranked = nullptr;
         bool needTier = false;
         if (rank)
@@ -290,13 +320,18 @@ inline std::optional<int> matchColor(const Rule& rule, const Category& category,
                 }
         for (size_t j = 0; j < rolls.size(); ++j) {
             int tier = 0;
-            if (std::none_of(definitions.begin(), definitions.end(), [&](const ModType* def) {
-                    return accepts(category, *def, c, rolls[j], needTier ? &tier : nullptr);
-                }))
+            auto matched = std::find_if(definitions.begin(), definitions.end(), [&](const ModType* def) {
+                return accepts(category, *def, c, rolls[j], needTier ? &tier : nullptr);
+            });
+            if (matched == definitions.end())
                 continue;
             choices[j].push_back(i);
-            if (ranked && std::isfinite(rolls[j].values[c.component]))
-                ranked->push_back({j, tier, rolls[j].values[c.component]});
+            if (ranked && std::isfinite(rolls[j].values[c.component])) {
+                const auto& type = **matched;
+                float value = type.generation == 3 && c.component >= type.values
+                                  ? 0.f : displayRollValue(type, rolls[j], c.component);
+                ranked->push_back({j, tier, value});
+            }
         }
     }
     if (required > mainCount)
@@ -351,7 +386,7 @@ inline std::optional<int> matchColor(const Rule& rule, const Category& category,
                : rule.color;
 }
 inline bool candidate(const Rule& rule, const std::string& category, const std::string& base, int level) {
-    return rule.enabled && level >= rule.level && level <= rule.maxLevel &&
+    return rule.enabled && (!rule.usesLevelFilters() || (level >= rule.level && level <= rule.maxLevel)) &&
            (rule.category == anyType || rule.category == category) &&
            (rule.bases.empty() || rule.bases.contains(base));
 }

@@ -3,10 +3,14 @@
 #include "RuleColor.h"
 #include "plugin_sdk/PluginUi.h"
 #include <functional>
+#include <d3d11.h>
+#include <wrl/client.h>
 
 namespace items {
 struct Choice {
     std::string id, label;
+    std::string icon;
+    const Catalog::UniqueItem* unique = nullptr;
 };
 void drawStar(ImDrawList* dl, ImVec2 center, float radius);
 class Highlighter final : public PluginSDK::Plugin {
@@ -18,11 +22,23 @@ class Highlighter final : public PluginSDK::Plugin {
     bool ru = false, loaded = false, dirty = false, badConfig = false, failedSave = false;
     std::string search, nameInput;
     std::vector<Choice> searchOptions;
+    ID3D11Device* iconDevice = nullptr;
+    struct IconTexture {
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+        int width = 0, height = 0;
+    };
+    std::unordered_map<std::string, IconTexture> iconTextures;
+    void drawModIcon(const std::string& icon, ImVec2 pos, float size, int sprite = -1);
+    void drawRuleIcon(const Rule& rule, ImVec2 pos, float size);
+    void modIconBeforeText(const std::string& icon, int sprite = -1);
+    void uniqueTooltip(const Catalog::UniqueItem& item);
     struct {
         const Category* category = nullptr;
         bool russian = false;
         ImFont* font = nullptr;
         float fontSize = 0, labelWidth = 0;
+        std::vector<Choice> options;
+        size_t rows = 0;
     } basePicker;
     Criterion groupDraft;
     int editGroupIndex = -1;
@@ -45,16 +61,15 @@ class Highlighter final : public PluginSDK::Plugin {
         return DirectoryPath() / "config" / "profiles.json";
     }
     std::string typeName(const std::string& key) const;
-    static std::string shortPath(const std::string& path);
     std::string baseName(const Category& category, const std::string& path) const;
     std::string baseSummary(const Category& category, const Rule& r) const;
     std::vector<Choice> baseChoices(const Category& c, const Rule& r) const;
     void chooseBases(Rule& r, const Category& c);
     bool select(const char* id, const std::string& preview, std::string& key,
-                const std::function<std::vector<Choice>()>& options);
+                const std::function<std::vector<Choice>()>& options, const std::string& previewIcon = {}, int previewSprite = -1);
     void profiles();
     void list();
-    void ruleColors(Rule& r);
+    void ruleColors(Rule& r, float filterWidth, float paletteY, float available);
     void editor();
     void conditions(Rule& r);
     void modifierGroup(Rule& r, const Category& category, int side);

@@ -58,6 +58,7 @@ struct ItemDetails {
     bool identified = false;
     std::vector<Roll> rolls;
     int itemLevel = 0;
+    std::string uniqueName;
     bool operator==(const ItemDetails&) const = default;
 };
 inline bool sameShop(const PluginSDK::Inventory& a, const PluginSDK::Inventory& b) {
@@ -66,7 +67,7 @@ inline bool sameShop(const PluginSDK::Inventory& a, const PluginSDK::Inventory& 
                         inv.Grid.GridScreenX, inv.Grid.GridScreenY, inv.Grid.CellSize);
     };
     auto slot = [](const PluginSDK::InventoryItem& it) {
-        return std::tie(it.Address, it.Path, it.BaseTypeName, it.Rarity, it.StackCount, it.IsIdentified,
+        return std::tie(it.Address, it.Path, it.BaseTypeName, it.UniqueName, it.Rarity, it.StackCount, it.IsIdentified,
                         it.SlotX, it.SlotY, it.Width, it.Height, it.ScreenValid, it.ScreenX, it.ScreenY,
                         it.ScreenW, it.ScreenH);
     };
@@ -114,6 +115,8 @@ inline ItemDetails readDetails(const PluginSDK::Context& ctx, const PluginSDK::I
     result.identified = item.IsIdentified || mods.IsIdentified;
     if (!result.identified)
         return result;
+    if (result.rarity == 3)
+        result.uniqueName = item.UniqueName.empty() ? ctx.Inventory.ReadItemUniqueName(item.Address) : item.UniqueName;
     for (auto list : {&mods.ExplicitMods, &mods.ImplicitMods, &mods.EnchantMods, &mods.HellscapeMods,
                       &mods.CrucibleMods}) {
         for (auto& m : *list)

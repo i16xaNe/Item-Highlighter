@@ -7,8 +7,10 @@ $sdkRoot = (Resolve-Path -LiteralPath $Sdk).Path
 $source = Join-Path $PSScriptRoot 'src'
 $build = [IO.Directory]::CreateDirectory($Out).FullName
 $objects = [IO.Directory]::CreateDirectory((Join-Path $build 'obj')).FullName
+& "$source/embed-icon.ps1" -Directory "$source/icons" -Output "$objects/MechanicIcons.inc"
 $flags = @('/nologo', '/EHsc', '/std:c++20', '/utf-8', '/O2', '/MD', '/DNDEBUG',
            '/DNOMINMAX', '/D_CRT_SECURE_NO_WARNINGS', "/I$sdkRoot", "/I$sdkRoot/imgui", "/I$source")
+$flags += "/I$objects"
 $sources = @('ItemHighlighter.cpp', 'RuleEditor.cpp', 'RankingEditor.cpp') | ForEach-Object { Join-Path $source $_ }
 $imgui = 'imgui', 'imgui_widgets', 'imgui_tables', 'imgui_draw'
 $sources += $imgui | ForEach-Object { Join-Path "$sdkRoot/imgui" "$_.cpp" }
