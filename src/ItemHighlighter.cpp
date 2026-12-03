@@ -1,7 +1,7 @@
 #include "Highlighter.h"
 #define ITEM_HIGHLIGHTER_NAME "Item Highlighter"
 POEFIXER_PLUGIN_INFO(
-    "ItemHighlighter", ITEM_HIGHLIGHTER_NAME, "1.3.6", "Item Highlighter",
+    "ItemHighlighter", ITEM_HIGHLIGHTER_NAME, "1.3.8", "Item Highlighter",
     "Highlight equipment matching the active profile in visible inventory, stash and shop grids.")
 
 namespace items {
@@ -24,6 +24,7 @@ bool Highlighter::WantsOverlay() const {
     return true;
 }
 void Highlighter::OnEnable(bool) {
+    basePicker = {};
     scanner.stop();
     loaded = false;
     dirty = false;

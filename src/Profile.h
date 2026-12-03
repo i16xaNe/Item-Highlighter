@@ -40,6 +40,8 @@ struct Rule {
     bool enabled = true;
     std::vector<Condition> conditions;
     int maxLevel = 100, rarity = -1;
+    static constexpr int itemLevelCap = 100;
+    int minItemLevel = 0;
     int minFreePrefixes = 0, minFreeSuffixes = 0;
     int color = 0x5BB1FF;
     int additionalColor = 0xFFB020;
@@ -52,7 +54,7 @@ struct Rule {
         minFreeSuffixes = std::clamp(minFreeSuffixes, 0, maxFreePerSide);
     }
     NLOHMANN_DEFINE_TYPE_INTRUSIVE_ONLY_SERIALIZE(Rule, category, bases, level, minRequired, minAdditional,
-                                                  enabled, conditions, maxLevel, rarity, minFreePrefixes,
+                                                  enabled, conditions, maxLevel, rarity, minItemLevel, minFreePrefixes,
                                                   minFreeSuffixes, color, additionalColor, markBest, criteria)
     friend void from_json(const json& j, Rule& rule) {
         Rule r;
@@ -63,6 +65,7 @@ struct Rule {
             r.bases.insert(legacy);
         r.bases.erase("");
         r.level = j.value("level", r.level);
+        r.minItemLevel = std::clamp(j.value("minItemLevel", 0), 0, itemLevelCap);
         r.maxLevel = j.value("maxLevel", r.maxLevel);
         r.enabled = j.value("enabled", r.enabled);
         r.conditions = j.value("conditions", r.conditions);

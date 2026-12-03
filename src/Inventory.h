@@ -57,6 +57,7 @@ struct ItemDetails {
     int rarity = -1;
     bool identified = false;
     std::vector<Roll> rolls;
+    int itemLevel = 0;
     bool operator==(const ItemDetails&) const = default;
 };
 inline bool sameShop(const PluginSDK::Inventory& a, const PluginSDK::Inventory& b) {
@@ -109,6 +110,7 @@ inline ItemDetails readDetails(const PluginSDK::Context& ctx, const PluginSDK::I
     if (!mods.Valid)
         return result;
     result.rarity = mods.Rarity;
+    result.itemLevel = mods.ItemLevel;
     result.identified = item.IsIdentified || mods.IsIdentified;
     if (!result.identified)
         return result;

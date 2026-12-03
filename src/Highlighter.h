@@ -18,6 +18,12 @@ class Highlighter final : public PluginSDK::Plugin {
     bool ru = false, loaded = false, dirty = false, badConfig = false, failedSave = false;
     std::string search, nameInput;
     std::vector<Choice> searchOptions;
+    struct {
+        const Category* category = nullptr;
+        bool russian = false;
+        ImFont* font = nullptr;
+        float fontSize = 0, labelWidth = 0;
+    } basePicker;
     Criterion groupDraft;
     int editGroupIndex = -1;
     bool rename = false;

@@ -57,7 +57,37 @@ std::vector<Choice> Highlighter::baseChoices(const Category& c, const Rule& r) c
     return options;
 }
 void Highlighter::chooseBases(Rule& r, const Category& c) {
-    if (!ImGui::BeginCombo("##bases", baseSummary(c, r).c_str(), ImGuiComboFlags_HeightLarge))
+    const char* labels[] = {tr("Other", "Прочие"),
+                            tr("Armour", "Броня"),
+                            tr("Evasion", "Уклонение"),
+                            tr("Armour / Evasion", "Броня / уклонение"),
+                            tr("Energy Shield (ES)", "Энергетический щит"),
+                            tr("Armour / ES", "Броня / энергощит"),
+                            tr("Evasion / ES", "Уклонение / энергощит"),
+                            tr("Armour / Evasion / ES", "Броня / уклонение / энергощит")};
+    if (basePicker.category != &c || basePicker.russian != ru || basePicker.font != ImGui::GetFont() ||
+        basePicker.fontSize != ImGui::GetFontSize()) {
+        basePicker = {&c, ru, ImGui::GetFont(), ImGui::GetFontSize(), 0};
+        for (const auto& opt : baseChoices(c, Rule{}))
+            basePicker.labelWidth = std::max(basePicker.labelWidth, ImGui::CalcTextSize(opt.label.c_str()).x);
+    }
+    const auto& style = ImGui::GetStyle();
+    float textWidth = std::max(basePicker.labelWidth, ImGui::CalcTextSize(tr("Any base", "Любая база")).x);
+    for (const auto& path : r.bases)
+        if (!c.bases.contains(path))
+            textWidth = std::max(textWidth, ImGui::CalcTextSize(shortPath(path).c_str()).x);
+    if (!c.defences.empty())
+        for (auto label : labels)
+            textWidth = std::max(textWidth, ImGui::CalcTextSize(label).x + ImGui::GetFrameHeight() + style.ItemSpacing.x);
+    const auto viewport = ImGui::GetMainViewport()->WorkSize;
+    const float width = textWidth + ImGui::GetFrameHeight() + style.ItemSpacing.x + style.ScrollbarSize
+                        + 4 * style.FramePadding.x + 2 * style.WindowPadding.x;
+    const float rows = std::min<float>(10, c.bases.size() + 2);
+    ImVec2 size{std::min(std::max(width, ImGui::CalcItemWidth()), viewport.x - 2 * style.DisplaySafeAreaPadding.x),
+                std::min(rows * ImGui::GetFrameHeightWithSpacing() + style.WindowPadding.y * 2 + style.ItemSpacing.y,
+                         viewport.y * .55f)};
+    ImGui::SetNextWindowSizeConstraints(size, size);
+    if (!ImGui::BeginCombo("##bases", baseSummary(c, r).c_str()))
         return;
     if (ImGui::IsWindowAppearing()) {
         search.clear();
@@ -71,6 +101,11 @@ void Highlighter::chooseBases(Rule& r, const Category& c) {
         changed();
     }
     ImGui::Separator();
+    if (!ImGui::BeginChild("##baseList", {0, 0}, 0, ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
+        ImGui::EndChild();
+        ImGui::EndCombo();
+        return;
+    }
     auto query = wide(search);
     const auto options = baseChoices(c, r);
     auto drawBase = [&](const Choice& opt) {
@@ -91,14 +126,6 @@ void Highlighter::chooseBases(Rule& r, const Category& c) {
             if (matches(opt))
                 drawBase(opt);
     } else {
-        const char* labels[] = {tr("Other", "Прочие"),
-                                tr("Armour", "Броня"),
-                                tr("Evasion", "Уклонение"),
-                                tr("Armour / Evasion", "Броня / уклонение"),
-                                tr("Energy Shield (ES)", "Энергетический щит"),
-                                tr("Armour / ES", "Броня / энергощит"),
-                                tr("Evasion / ES", "Уклонение / энергощит"),
-                                tr("Armour / Evasion / ES", "Броня / уклонение / энергощит")};
         std::array<std::vector<const Choice*>, 8> groups;
         for (const auto& opt : options) {
             auto it = c.defences.find(opt.id);
@@ -141,6 +168,7 @@ void Highlighter::chooseBases(Rule& r, const Category& c) {
                     drawBase(*opt);
         }
     }
+    ImGui::EndChild();
     ImGui::EndCombo();
 }
 bool Highlighter::select(const char* id, const std::string& preview, std::string& key,
@@ -361,7 +389,7 @@ void Highlighter::editor() {
 void Highlighter::conditions(Rule& r) {
     PluginUi::LabelColumn col(
         {tr("Item type", "Тип предмета"), tr("Base types", "Базы предмета"),
-         tr("Character level", "Уровень персонажа"), tr("Item rarity", "Редкость предмета"),
+         tr("Character level", "Уровень персонажа"), tr("Item level from", "Уровень предмета от"), tr("Item rarity", "Редкость предмета"),
          tr("Minimum required", "Минимум обязательных"), tr("Minimum additional", "Минимум дополнительных"),
          tr("Min. free prefixes", "Свободных префиксов от"),
          tr("Min. free suffixes", "Свободных суффиксов от")});
@@ -421,6 +449,12 @@ void Highlighter::conditions(Rule& r) {
             r.rarity = rarity - 1;
             changed();
         }
+        if (PluginUi::SliderIntRow(col, tr("Item level from", "Уровень предмета от"), "##minItemLevel",
+                                   &r.minItemLevel, 0, Rule::itemLevelCap,
+                                   r.minItemLevel ? "%d" : tr("0 · Any", "0 · Любой"),
+                                   tr("Minimum item level (ilvl). Set to 0 to ignore item level.",
+                                      "Минимальный ilvl включительно. При 0 уровень предмета не проверяется.")))
+            changed();
         col.Row(tr("Character level", "Уровень персонажа"));
         if (ImGui::DragIntRange2("##levels", &r.level, &r.maxLevel, 1, 1, 100, tr("From %d", "От %d"),
                                  tr("To %d", "До %d"), ImGuiSliderFlags_AlwaysClamp))
@@ -631,6 +665,8 @@ void Highlighter::preview() {
     const char* rarities[] = {tr("Any rarity", "Любая редкость"), tr("Normal", "Обычная"),
                               tr("Magic", "Магическая"), tr("Rare", "Редкая"), tr("Unique", "Уникальная")};
     ImGui::TextWrapped("%s · %s", typeName(r.category).c_str(), rarities[r.rarity + 1]);
+    if (r.minItemLevel)
+        ImGui::TextWrapped(tr("Item level %d+", "Уровень предмета %d+"), r.minItemLevel);
     ImGui::TextWrapped(tr("Character level %d–%d", "Уровень персонажа %d–%d"), r.level, r.maxLevel);
     ImGui::TextWrapped(tr("Minimum required: %d", "Минимум обязательных: %d"), r.minRequired);
     ImGui::TextWrapped(tr("Minimum additional: %d", "Минимум дополнительных: %d"), r.minAdditional);

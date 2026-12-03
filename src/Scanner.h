@@ -170,7 +170,7 @@ class Scanner {
                 if (!candidate(r, *v.key, v.path, level))
                     continue;
                 const ItemDetails* details = nullptr;
-                const bool needsDetails = r.rarity >= 0 || r.minFreePrefixes || r.minFreeSuffixes ||
+                const bool needsDetails = r.minItemLevel > 0 || r.rarity >= 0 || r.minFreePrefixes || r.minFreeSuffixes ||
                                           (!r.conditions.empty() && (r.minRequired || r.minAdditional ||
                                                                      (r.markBest && !r.criteria.empty())));
                 if (v.npc && needsDetails) {
@@ -197,6 +197,8 @@ class Scanner {
                     details = &pos->second.details;
                 }
                 if (details) {
+                    if (r.minItemLevel > 0 && details->itemLevel < r.minItemLevel)
+                        continue;
                     if (r.rarity >= 0 && r.rarity != details->rarity)
                         continue;
                     if (!fitsFreeSlots(r, *v.key, *v.cat, details->rarity, details->identified,
