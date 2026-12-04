@@ -8,7 +8,7 @@ Open **Ground uniques** to choose which unique drops to track for the active pro
 
 ## Install
 
-Download the Windows x64 ZIP from the [latest release](https://github.com/i16xaNe/Item-Highlighter/releases/latest). Close Fixer, extract the included `ItemHighlighter` folder into `Fixer\Plugins`, and restart Fixer. Profiles are stored in the plugin's `config\profiles.json` file.
+In Fixer, open **Plugins → Plugin Manager → Add from GitHub**, paste `https://github.com/i16xaNe/ItemHighlighter`, and click **Add**. For a manual install, close Fixer and extract [ItemHighlighter.zip](https://github.com/i16xaNe/ItemHighlighter/releases/latest/download/ItemHighlighter.zip) into the Fixer folder. Profiles are stored in `Plugins\ItemHighlighter\config\profiles.json`.
 
 ## Build
 
