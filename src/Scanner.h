@@ -1,5 +1,5 @@
 #pragma once
-#include "Inventory.h"
+#include "GroundDrops.h"
 #include <chrono>
 #include <condition_variable>
 #include <memory>
@@ -42,6 +42,9 @@ inline void markWinners(std::vector<Highlight>& boxes, std::vector<uintptr_t>& p
 struct Frame {
     uint64_t area = 0;
     std::vector<Highlight> boxes;
+    std::vector<GroundDrop> ground;
+    DropPosition playerPosition;
+    bool playerValid = false;
     Clock::time_point at{};
 };
 class Scanner {
@@ -64,6 +67,7 @@ class Scanner {
         Clock::time_point readAt;
     };
     std::unordered_map<uintptr_t, Cached> cache;
+    GroundDrops groundDrops;
     uint64_t lastArea = 0;
     uint64_t selectionEpoch = 0, lastSelectionEpoch = 0;
     std::vector<uintptr_t> previousWinners;
@@ -81,6 +85,7 @@ class Scanner {
             lastSelectionEpoch = selection;
         }
         if (out.area != lastArea) {
+            groundDrops.clear();
             cache.clear();
             lastArea = out.area;
         }
@@ -258,6 +263,9 @@ class Scanner {
                                  std::make_move_iterator(shopMatches.end()));
             }
         }
+        out.playerPosition = {player.WorldX, player.WorldY, player.WorldZ};
+        out.playerValid = player.IsValid;
+        out.ground = groundDrops.scan(*ctx, *catalog, p, player, inventories, w, h);
         if (out.area != ctx->Game.GetAreaChangeCounter())
             return {};
         if (p.scopes[Shop])
@@ -326,6 +334,7 @@ class Scanner {
         wake.notify_all();
         if (worker.joinable())
             worker.join();
+        groundDrops.clear();
         cache.clear();
         previousWinners.clear();
         frame = {};

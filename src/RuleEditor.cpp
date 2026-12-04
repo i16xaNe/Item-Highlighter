@@ -1,4 +1,5 @@
 #include "Highlighter.h"
+#include "Utf8.h"
 #include "imgui/imgui_internal.h"
 #include <charconv>
 
@@ -74,14 +75,6 @@ ImVec4 roleInk(ModRole role) {
         return text.y > .5f ? ImVec4{1.f, .55f, .52f, 1.f} : ImVec4{.57f, .08f, .06f, 1.f};
     return text.y > .5f ? ImVec4{1.f, .84f, .51f, 1.f} : ImVec4{.40f, .23f, .02f, 1.f};
 }
-std::wstring wide(const std::string& value) {
-    if (value.empty())
-        return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0);
-    std::wstring result(n, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), result.data(), n);
-    return result;
-}
 void sortChoices(std::vector<Choice>& options, bool russian) {
     std::unordered_map<std::string, std::wstring> labels;
     for (const auto& option : options)
@@ -103,11 +96,11 @@ bool contains(const std::string& value, const std::wstring& query) {
                            nullptr, nullptr, nullptr, 0) >= 0;
 }
 }
-void Highlighter::drawModIcon(const std::string& icon, ImVec2 pos, float size, int sprite) {
+void Highlighter::drawModIcon(const std::string& icon, ImVec2 pos, float size, int sprite, ImDrawList* target) {
+    auto* draw = target ? target : ImGui::GetWindowDrawList();
     if (icon == uniqueModIcon) {
         const ImVec2 center{pos.x + size * .5f, pos.y + size * .5f};
         const float radius = size * .32f;
-        auto* draw = ImGui::GetWindowDrawList();
         draw->AddCircleFilled(center, radius, IM_COL32(37, 19, 9, 255));
         draw->AddCircle(center, radius, IM_COL32(163, 99, 50, 255), 0, std::max(1.f, size * .075f));
         return;
@@ -143,7 +136,7 @@ void Highlighter::drawModIcon(const std::string& icon, ImVec2 pos, float size, i
         uv1 = {(x + tile - .5f) / texture.width, (y + tile - .5f) / texture.height};
     }
     auto id = reinterpret_cast<ImTextureID>(texture.view.Get());
-    ImGui::GetWindowDrawList()->AddImage(id, pos, {pos.x + size, pos.y + size}, uv0, uv1);
+    draw->AddImage(id, pos, {pos.x + size, pos.y + size}, uv0, uv1);
 }
 
 void Highlighter::drawRuleIcon(const Rule& rule, ImVec2 pos, float size) {
@@ -1163,6 +1156,62 @@ void Highlighter::preview() {
     ImGui::EndChild();
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
+}
+void Highlighter::groundItems() {
+    auto& chosen = profile().groundUniques;
+    PluginUi::BeginCard("groundSelection");
+    PluginUi::Heading(ICON_FA_LAYER_GROUP, tr("Uniques in this profile", "Уники этого профиля"));
+    std::string added;
+    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, 420.f));
+    if (select("##addGroundUnique", tr("+ Add unique", "+ Добавить уник"), added, [&] {
+            std::vector<Choice> options;
+            for (const auto& [id, u] : catalog.uniques)
+                if (!chosen.contains(id))
+                    options.push_back({id, u.name[ru], u.sprite >= 0 ? "UniqueItems" : "", &u});
+            sortChoices(options, ru);
+            return options;
+        })) {
+        chosen.insert(added);
+        changed();
+    }
+    for (auto it = chosen.begin(); it != chosen.end();) {
+        ImGui::PushID(it->c_str());
+        auto u = catalog.uniques.find(*it);
+        if (u != catalog.uniques.end() && u->second.sprite >= 0)
+            modIconBeforeText("UniqueItems", u->second.sprite);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(u == catalog.uniques.end() ? it->c_str() : u->second.name[ru].c_str());
+        ImGui::SameLine();
+        bool remove = PluginUi::SubtleButton(ICON_FA_TRASH_CAN "###removeGroundUnique");
+        PluginUi::Tip(tr("Remove from ground list", "Убрать из списка на земле"));
+        ImGui::PopID();
+        if (remove) {
+            it = chosen.erase(it);
+            changed();
+        } else {
+            ++it;
+        }
+    }
+    PluginUi::EndCard();
+    ImGui::Spacing();
+    PluginUi::BeginCard("dropAlerts");
+    PluginUi::Heading(ICON_FA_SLIDERS, tr("Drop notifications", "Уведомления о дропе"));
+    if (PluginUi::Check(tr("Show drop notifications", "Показывать уведомления о дропе"), "showDropAlerts", &settings.showDropAlerts))
+        dirty = true;
+    ImGui::BeginDisabled(!settings.showDropAlerts);
+    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x * .66f, 260.f));
+    if (ImGui::SliderInt(tr("Size###alertScale", "Размер###alertScale"), &settings.alertScale, 50, 200, "%d%%",
+                         ImGuiSliderFlags_AlwaysClamp))
+        dirty = true;
+    ImGui::TextUnformatted(tr("Move key", "Клавиша перемещения"));
+    ImGui::SameLine();
+    if (PluginUi::HotkeyCapture("alertDragKey", &settings.dragKey, nullptr, false))
+        dirty = true;
+    ImGui::TextWrapped(tr("Hold %s and drag a notification with the left mouse button in game.",
+                          "Чтобы передвинуть уведомление в игре, зажмите %s и потяните его левой кнопкой мыши."),
+                       PluginUi::KeyName(settings.dragKey));
+    ImGui::EndDisabled();
+    PluginUi::EndCard();
 }
 void Highlighter::display() {
     PluginUi::BeginCard("displayCard");
