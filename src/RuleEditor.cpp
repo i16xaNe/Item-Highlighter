@@ -194,6 +194,8 @@ void Highlighter::modIconBeforeText(const std::string& icon, int sprite) {
 }
 
 std::string Highlighter::typeName(const std::string& key) const {
+    if (!ru && key == "Foci")
+        return "Focus";
     auto pos = catalog.categories.find(key);
     return ru && pos != catalog.categories.end() ? pos->second.ru : key;
 }
@@ -792,6 +794,29 @@ void Highlighter::conditions(Rule& r) {
                 changed();
             }
         }
+        if (catalog.offersInstilling(r) && !catalog.instilledPassives.empty()) {
+            col.Row(tr("Instilled passive", "Зачарование на пассивку"));
+            const char* any = tr("Any", "Любое");
+            auto selected = catalog.instilledPassives.find(r.instilledPassive);
+            std::string key = r.instilledPassive ? std::to_string(r.instilledPassive) : "";
+            auto choices = [&] {
+                std::vector<Choice> options;
+                for (const auto& [hash, name] : catalog.instilledPassives)
+                    options.push_back({std::to_string(hash), name[ru]});
+                sortChoices(options, ru);
+                options.insert(options.begin(), Choice{"", any});
+                return options;
+            };
+            const std::string label = selected != catalog.instilledPassives.end() ? selected->second[ru] :
+                                      r.instilledPassive ? tr("Unavailable passive", "Недоступная пассивка") : any;
+            if (select("##instilledPassive", label, key, choices)) {
+                r.instilledPassive = key.empty() ? 0 : std::stoi(key);
+                changed();
+            }
+        } else if (r.instilledPassive && !catalog.offersInstilling(r)) {
+            r.instilledPassive = 0;
+            changed();
+        }
         if (r.usesLevelFilters()) {
             if (PluginUi::SliderIntRow(col, tr("Item level from", "Уровень предмета от"), "##minItemLevel",
                                        &r.minItemLevel, 0, Rule::itemLevelCap,
@@ -866,6 +891,8 @@ void Highlighter::conditions(Rule& r) {
         } else {
             modifierGroup(r, mods, 1);
             modifierGroup(r, mods, 2);
+            if (mods.hasImplicits)
+                modifierGroup(r, mods, implicitGroup);
         }
         if (std::any_of(r.conditions.begin(), r.conditions.end(),
                         [&](const Condition& cond) { return !mods.mods.contains(cond.mod); }))
@@ -879,6 +906,7 @@ void Highlighter::modifierGroup(Rule& r, const Category& category, int side) {
         nullptr,
         side == 1   ? tr("Prefixes", "Префиксы")
         : side == 2 ? tr("Suffixes", "Суффиксы")
+                    : side == implicitGroup ? tr("Implicit modifiers", "Собственные модификаторы")
                     : side == 3 ? tr("Unique modifiers", "Уникальные модификаторы")
                     : tr("Unavailable mods", "Недоступные моды"),
         tr("Each enabled mod counts once towards its role when its tier and value match.",
@@ -945,7 +973,7 @@ void Highlighter::modifierGroup(Rule& r, const Category& category, int side) {
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-1);
             std::string tier = cond.tier ? "T" + std::to_string(cond.tier) : tr("Any", "Любой");
-            if (side == 3)
+            if (side == 3 || side == implicitGroup)
                 ImGui::TextDisabled("—");
             else if (ImGui::BeginCombo("##tier", tier.c_str())) {
                 if (ImGui::Selectable(tr("Any", "Любой"), !cond.tier)) {
@@ -999,10 +1027,9 @@ void Highlighter::modifierGroup(Rule& r, const Category& category, int side) {
     std::string addition;
     auto availableMods = [&] {
         std::vector<Choice> options;
-        for (const auto& key : catalog.availableMods(r)) {
-            const auto& def = category.mods.at(key);
+        auto addOption = [&](const std::string& key, const ModType& def) {
             if (def.generation != side)
-                continue;
+                return;
             auto family = category.alternatives.find(key);
             if (std::none_of(r.conditions.begin(), r.conditions.end(), [&](const Condition& c) {
                     return c.mod == key || (family != category.alternatives.end() &&
@@ -1011,6 +1038,14 @@ void Highlighter::modifierGroup(Rule& r, const Category& category, int side) {
                 })) {
                 options.push_back({key, def.text[ru], def.icon});
             }
+        };
+        if (side == 3) {
+            options.reserve(category.mods.size());
+            for (const auto& [key, def] : category.mods)
+                addOption(key, def);
+        } else {
+            for (const auto& key : catalog.availablePoolMods(r))
+                addOption(key, category.mods.at(key));
         }
         sortChoices(options, ru);
         return options;
@@ -1018,6 +1053,7 @@ void Highlighter::modifierGroup(Rule& r, const Category& category, int side) {
     ImGui::SetNextItemWidth(-1);
     const char* add =
         side == 3 ? tr("+ Add unique modifier", "+ Добавить уникальный мод")
+        : side == implicitGroup ? tr("+ Add implicit modifier", "+ Добавить собственный мод")
         : side == 1 ? tr("+ Add prefix", "+ Добавить префикс") : tr("+ Add suffix", "+ Добавить суффикс");
     if (select("##newMod", add, addition, availableMods)) {
         if ((r.category == anyType || side == 3) && r.conditions.empty() && !r.minRequired) {
@@ -1061,6 +1097,8 @@ void Highlighter::preview() {
     ImGui::EndGroup();
     if (unique && !unique->description[ru].empty())
         ImGui::TextWrapped("%s", unique->description[ru].c_str());
+    if (auto passive = catalog.instilledPassives.find(r.instilledPassive); passive != catalog.instilledPassives.end())
+        ImGui::TextWrapped("%s", passive->second[ru].c_str());
     if (r.usesLevelFilters()) {
         if (r.minItemLevel)
             ImGui::TextWrapped(tr("Item level %d+", "Уровень предмета %d+"), r.minItemLevel);
@@ -1077,7 +1115,7 @@ void Highlighter::preview() {
     if (r.conditions.empty())
         PluginUi::Hint(tr("No mods selected", "Моды не выбраны"));
     else {
-        for (int side : {1, 2, 3, 0}) {
+        for (int side : {1, 2, implicitGroup, 3, 0}) {
             bool heading = false;
             for (const auto& cond : r.conditions) {
                 auto mod = c.mods.find(cond.mod);
@@ -1087,6 +1125,7 @@ void Highlighter::preview() {
                     ImGui::Separator();
                     const char* group = side == 1   ? tr("Prefixes", "Префиксы")
                                         : side == 2 ? tr("Suffixes", "Суффиксы")
+                                        : side == implicitGroup ? tr("Implicit modifiers", "Собственные модификаторы")
                                         : side == 3 ? tr("Unique modifiers", "Уникальные модификаторы")
                                                     : tr("Unavailable mods", "Недоступные моды");
                     ImGui::TextUnformatted(group);

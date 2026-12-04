@@ -13,6 +13,8 @@ struct Roll {
     std::string stat, affix;
     int generation = 0;
     bool explicitMod = true;
+    bool implicitMod = false;
+    bool enchantMod = false;
     bool operator==(const Roll&) const = default;
 };
 inline bool fits(const ModType::Range& range, const Roll& roll) {
@@ -22,13 +24,42 @@ inline bool fits(const ModType::Range& range, const Roll& roll) {
     return true;
 }
 inline float displayRollValue(const ModType& type, const Roll& roll, int component) {
-    float value = roll.values.at(component), divisor = type.divisors.at(component);
+    float value = roll.values.at(component + type.valueOffset), divisor = type.divisors.at(component);
     return divisor == 1 ? value : std::round(value / divisor * 100.f) / 100.f;
+}
+inline bool matchesPassiveHash(float value, int hash) {
+    return value == hash || (hash >= 32768 && value == hash - 65536);
+}
+inline bool hasInstilledPassive(const std::vector<Roll>& rolls, int hash) {
+    return std::any_of(rolls.begin(), rolls.end(), [&](const Roll& roll) {
+        return roll.enchantMod && (roll.stat == "mod_granted_passive_hash" || roll.stat == "mod_granted_passive_hash_2" ||
+               roll.stat == "mod_granted_passive_hash_3" || roll.stat == "mod_granted_passive_hash_4") &&
+               matchesPassiveHash(roll.values[0], hash);
+    });
 }
 inline bool accepts(const Category& category, const ModType& type, const Condition& c, const Roll& roll,
                     int* matchedTier = nullptr) {
-    if (type.generation == 3 && (!roll.explicitMod || !type.byId.contains(roll.id) ||
-                                 (c.useMin && c.component >= type.values)))
+    if (type.generation == implicitGroup) {
+        if (!roll.implicitMod || (c.useMin && c.component >= type.values))
+            return false;
+        if (!type.byId.contains(roll.id) && !type.byHash.contains(roll.hash) &&
+            (type.primaryStat != roll.stat || (!roll.id.empty() && roll.id != roll.stat && roll.id != roll.affix)))
+            return false;
+        if (matchedTier)
+            *matchedTier = 0;
+        return !c.tier && (!c.useMin || displayRollValue(type, roll, c.component) >= c.minimum);
+    }
+    if (type.explicitOnly && !roll.explicitMod)
+        return false;
+    if (type.generation == 3) {
+        const bool readableSource = roll.explicitMod || (type.allowEnchant && roll.enchantMod);
+        if (!readableSource || !type.byId.contains(roll.id) || (c.useMin && c.component >= type.values))
+            return false;
+    }
+    if (type.requiredFirstValue && !(type.passiveHash ? matchesPassiveHash(roll.values[0], *type.requiredFirstValue)
+                                                     : roll.values[0] == *type.requiredFirstValue) &&
+        std::find(type.alternateFirstValues.begin(), type.alternateFirstValues.end(), roll.values[0]) ==
+            type.alternateFirstValues.end())
         return false;
     if (c.useMin && !(displayRollValue(type, roll, c.component) >= c.minimum))
         return false;
@@ -54,6 +85,8 @@ inline bool accepts(const Category& category, const ModType& type, const Conditi
         const ModType* chosen = nullptr;
         for (const auto& key : groups) {
             const auto& group = category.mods.at(key);
+            if (group.generation == implicitGroup)
+                continue;
             if (group.desecrated && !group.byAffix.contains(roll.affix))
                 continue;
             if (roll.generation && roll.generation != group.generation)
@@ -130,8 +163,11 @@ inline bool fitsFreeSlots(const Rule& rule, const std::string& categoryKey, cons
             if (!sides && (roll.id.empty() || roll.id == roll.stat || roll.id == roll.affix)) {
                 auto found = category.groupsByStat.find(roll.stat);
                 if (found != category.groupsByStat.end())
-                    for (const auto& key : found->second)
-                        sides |= category.mods.at(key).generation;
+                    for (const auto& key : found->second) {
+                        int generation = category.mods.at(key).generation;
+                        if (generation == 1 || generation == 2)
+                            sides |= generation;
+                    }
             }
             side = sides;
         }
@@ -150,12 +186,13 @@ inline std::optional<std::vector<int>> assignRolls(const Rule& rule, const ModCh
                                                    const std::vector<unsigned>& allowed, unsigned role,
                                                    int minimum) {
     std::vector<int> owner(rule.conditions.size(), -1), used(choices.size(), -1);
-    auto assign = [&](auto&& self, int roll, std::vector<bool>& visited) -> bool {
+    std::vector<int> visited(owner.size(), -1);
+    auto assign = [&](auto&& self, int roll, int attempt) -> bool {
         for (int condition : choices[roll]) {
-            if (visited[condition])
+            if (visited[condition] == attempt)
                 continue;
-            visited[condition] = true;
-            if (owner[condition] >= 0 && !self(self, owner[condition], visited))
+            visited[condition] = attempt;
+            if (owner[condition] >= 0 && !self(self, owner[condition], attempt))
                 continue;
             owner[condition] = roll;
             return true;
@@ -165,8 +202,7 @@ inline std::optional<std::vector<int>> assignRolls(const Rule& rule, const ModCh
     for (int j = 0; minimum > 0 && j < static_cast<int>(choices.size()); ++j) {
         if (!(allowed[j] & role) || choices[j].empty())
             continue;
-        std::vector<bool> visited(owner.size());
-        if (assign(assign, j, visited)) {
+        if (assign(assign, j, j)) {
             used[j] = j;
             --minimum;
         }
@@ -289,11 +325,14 @@ inline std::optional<int> matchColor(const Rule& rule, const Category& category,
     ModChoices main(rolls.size()), extra(rolls.size());
     int mainCount = 0, extraCount = 0;
     RankingHits hits;
+    std::vector<const ModType*> definitions;
     for (int i = 0; i < static_cast<int>(rule.conditions.size()); ++i) {
         const auto& c = rule.conditions[i];
         if (!c.enabled || c.role == ModRole::Dangerous)
             continue;
-        std::vector<const ModType*> definitions;
+        if (c.role == ModRole::Additional && !rank && !rule.minAdditional)
+            continue;
+        definitions.clear();
         auto addDefinition = [&](const std::string& id) {
             if (auto def = category.mods.find(id); def != category.mods.end())
                 definitions.push_back(&def->second);
@@ -326,11 +365,12 @@ inline std::optional<int> matchColor(const Rule& rule, const Category& category,
             if (matched == definitions.end())
                 continue;
             choices[j].push_back(i);
-            if (ranked && std::isfinite(rolls[j].values[c.component])) {
+            if (ranked) {
                 const auto& type = **matched;
                 float value = type.generation == 3 && c.component >= type.values
                                   ? 0.f : displayRollValue(type, rolls[j], c.component);
-                ranked->push_back({j, tier, value});
+                if (std::isfinite(value))
+                    ranked->push_back({j, tier, value});
             }
         }
     }

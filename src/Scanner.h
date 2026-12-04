@@ -88,7 +88,7 @@ class Scanner {
         const int level =
             player.Components.Player ? ctx->Components.ReadPlayer(player.Components.Player).Level : 0;
         auto inventories = ctx->Inventory.GetAll();
-        bool stash = ctx->Game.EnumerateStashTabs(PluginSDK::StashDomain::Own).IsOpen();
+        bool stash = p.scopes[Stash] && ctx->Game.EnumerateStashTabs(PluginSDK::StashDomain::Own).IsOpen();
         struct Visible {
             const PluginSDK::InventoryItem* item;
             const Category* cat;
@@ -104,7 +104,7 @@ class Scanner {
         const bool includeUnknown = std::any_of(p.rules.begin(), p.rules.end(), [](const Rule& r) {
             return r.enabled && r.category == anyType && r.bases.empty();
         });
-        auto collect = [&](const PluginSDK::Inventory& inv, Scope scope, bool npc, const char* name) {
+        auto collect = [&](const PluginSDK::Inventory& inv, Scope scope, bool npc) {
             if (scope == Other || !p.scopes[scope])
                 return;
             for (const auto& it : inv.Items) {
@@ -141,19 +141,19 @@ class Scanner {
             }
         };
         for (auto& inv : inventories) {
-            if (inv.InventoryId == npcShopId)
+            if (inv.InventoryId == npcShopId || inv.Items.empty())
                 continue;
             const char* raw = ctx->Inventory.GetName(inv.InventoryId);
             const char* name = raw ? raw : "";
             bool externalGrid = inv.TotalBoxesY >= 4 && inv.TotalBoxesX >= 4;
             Scope scope = scopeOf(inv.InventoryId, name, stash, externalGrid);
-            collect(inv, scope, false, name);
+            collect(inv, scope, false);
         }
-        ShopRead shop{ShopSource::NoStock};
+        ShopRead shop{};
         if (p.scopes[Shop]) {
             shop = readShop(*ctx, out.area);
             if (shop.published())
-                collect(shop.stock, Shop, true, "Buy or Sell");
+                collect(shop.stock, Shop, true);
         }
         std::vector<Highlight> shopMatches;
         MatchedShopItems matchedDetails;
@@ -183,7 +183,8 @@ class Scanner {
                     continue;
                 const ItemDetails* details = nullptr;
                 const int minItemLevel = r.usesLevelFilters() ? r.minItemLevel : 0;
-                const bool needsDetails = checkDanger || minItemLevel > 0 || r.rarity >= 0 || r.minFreePrefixes || r.minFreeSuffixes ||
+                const bool checkInstilling = r.instilledPassive && catalog->offersInstilling(r);
+                const bool needsDetails = checkDanger || checkInstilling || minItemLevel > 0 || r.rarity >= 0 || r.minFreePrefixes || r.minFreeSuffixes ||
                                           (!r.conditions.empty() && (r.minRequired || r.minAdditional ||
                                                                      (r.markBest && !r.criteria.empty())));
                 if (v.npc && needsDetails) {
@@ -218,6 +219,8 @@ class Scanner {
                     continue;
                 const auto& mods = unique ? unique->modifiers : *v.cat;
                 if (details && !checkDanger) {
+                    if (checkInstilling && !hasInstilledPassive(details->rolls, r.instilledPassive))
+                        continue;
                     if (minItemLevel > 0 && details->itemLevel < minItemLevel)
                         continue;
                     if (r.rarity >= 0 && r.rarity != details->rarity)

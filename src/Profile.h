@@ -18,6 +18,7 @@ struct Condition {
     int component = 0;
     ModRole role = ModRole::Required;
     bool enabled = true;
+    bool operator==(const Condition&) const = default;
     NLOHMANN_DEFINE_TYPE_INTRUSIVE_ONLY_SERIALIZE(Condition, mod, tier, useMin, minimum, component, role, enabled)
     friend void from_json(const json& j, Condition& c) {
         c.mod = j.value("mod", std::string{});
@@ -61,6 +62,7 @@ struct Rule {
     std::vector<Criterion> criteria;
     std::string name;
     std::string uniqueItem;
+    int instilledPassive = 0;
     void removeCriterionMod(const std::string& id) {
         std::erase_if(criteria, [&](Criterion& key) {
             if (!key.group())
@@ -84,7 +86,7 @@ struct Rule {
     }
     NLOHMANN_DEFINE_TYPE_INTRUSIVE_ONLY_SERIALIZE(Rule, category, bases, level, minRequired, minAdditional,
                                                   enabled, conditions, maxLevel, rarity, minItemLevel, minFreePrefixes,
-                                                  minFreeSuffixes, color, additionalColor, markBest, criteria, minDangerous, dangerColor, name, uniqueItem)
+                                                  minFreeSuffixes, color, additionalColor, markBest, criteria, minDangerous, dangerColor, name, uniqueItem, instilledPassive)
     friend void from_json(const json& j, Rule& rule) {
         Rule r;
         r.name = j.value("name", std::string{});
@@ -105,6 +107,7 @@ struct Rule {
             r.minRequired = std::clamp(j.value("needed", 1), 1, static_cast<int>(r.conditions.size()));
         r.minAdditional = j.value("minAdditional", r.minAdditional);
         r.rarity = j.value("rarity", r.rarity);
+        r.instilledPassive = std::clamp(j.value("instilledPassive", 0), 0, 65535);
         if (r.rarity == 3)
             r.uniqueItem = j.value("uniqueItem", std::string{});
         r.minFreePrefixes = j.value("minFreePrefixes", 0);

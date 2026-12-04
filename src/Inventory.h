@@ -9,7 +9,6 @@ struct Box {
     float x, y, w, h;
 };
 enum Scope { Bag, Stash, Shop, Other };
-enum class ShopSource { NoStock, WrongArea, Snapshot, Direct, Items };
 inline Scope scopeOf(int id, std::string name, bool stashOpen, bool externalGrid) {
     for (char& ch : name)
         if (ch >= 'A' && ch <= 'Z')
@@ -77,7 +76,6 @@ inline bool sameShop(const PluginSDK::Inventory& a, const PluginSDK::Inventory& 
 }
 
 struct ShopRead {
-    ShopSource source;
     PluginSDK::Inventory stock;
     uint64_t stamp = 0;
     bool published() const {
@@ -88,21 +86,21 @@ inline ShopRead readShop(const PluginSDK::Context& ctx, uint64_t area) {
     auto snap = ctx.Inventory.ReadSnapshot(npcShopId);
     if (snap.Ready) {
         if (snap.AreaChangeCounter != area)
-            return {ShopSource::WrongArea};
-        return {ShopSource::Snapshot, std::move(snap.Value), snap.ScanStamp};
+            return {};
+        return {std::move(snap.Value), snap.ScanStamp};
     }
     auto stock = ctx.Inventory.Get(npcShopId);
     if (stock.InventoryId == npcShopId)
-        return {ShopSource::Direct, std::move(stock)};
+        return {std::move(stock)};
     if (!ctx.Ui.HasFindElements())
-        return {ShopSource::NoStock};
+        return {};
     auto items = ctx.Inventory.GetItems(npcShopId);
     if (items.empty() ||
         ctx.Ui.FindElements(0, "NPCBuyWindow", PluginSDK::UiMatchKind::ControlName, 24, true, 1).empty())
-        return {ShopSource::NoStock};
+        return {};
     stock.InventoryId = npcShopId;
     stock.Items = std::move(items);
-    return {ShopSource::Items, std::move(stock)};
+    return {std::move(stock)};
 }
 
 inline ItemDetails readDetails(const PluginSDK::Context& ctx, const PluginSDK::InventoryItem& item) {
@@ -117,6 +115,8 @@ inline ItemDetails readDetails(const PluginSDK::Context& ctx, const PluginSDK::I
         return result;
     if (result.rarity == 3)
         result.uniqueName = item.UniqueName.empty() ? ctx.Inventory.ReadItemUniqueName(item.Address) : item.UniqueName;
+    result.rolls.reserve(mods.ExplicitMods.size() + mods.ImplicitMods.size() + mods.EnchantMods.size() +
+                         mods.HellscapeMods.size() + mods.CrucibleMods.size());
     for (auto list : {&mods.ExplicitMods, &mods.ImplicitMods, &mods.EnchantMods, &mods.HellscapeMods,
                       &mods.CrucibleMods}) {
         for (auto& m : *list)
@@ -126,7 +126,9 @@ inline ItemDetails readDetails(const PluginSDK::Context& ctx, const PluginSDK::I
                                     m.StatKey.empty() ? m.Name : m.StatKey,
                                     m.AffixName,
                                     m.GenerationType,
-                                    list == &mods.ExplicitMods});
+                                    list == &mods.ExplicitMods,
+                                    list == &mods.ImplicitMods,
+                                    list == &mods.EnchantMods});
     }
     return result;
 }

@@ -4,10 +4,12 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <unordered_map>
 
 namespace items {
 inline constexpr char uniqueModIcon[] = "UniqueModDot";
+inline constexpr int implicitGroup = 4;
 using Text = std::array<std::string, 2>;
 
 struct ModType {
@@ -25,10 +27,17 @@ struct ModType {
     std::vector<Range> ranges;
     int generation = 0;
     int values = 1;
+    std::optional<int> requiredFirstValue;
+    std::vector<int> alternateFirstValues;
+    bool passiveHash = false;
+    bool allowEnchant = false;
+    int valueOffset = 0;
     bool desecrated = false;
+    bool explicitOnly = false;
     std::array<float, 2> divisors{1, 1};
 };
 struct Category {
+    bool hasImplicits = false;
     std::string ru;
     std::vector<size_t> poolIds;
     std::map<std::string, Text> bases;
@@ -57,6 +66,41 @@ struct Catalog {
         }
     };
     std::map<std::string, UniqueItem> uniques;
+    std::map<std::string, std::string> renamedVariants;
+    void migrateVariants(Rule& rule) const {
+        auto canonical = [&](const std::string& key) -> std::string {
+            auto it = renamedVariants.find(key);
+            return it == renamedVariants.end() ? key : it->second;
+        };
+        if (std::none_of(rule.conditions.begin(), rule.conditions.end(),
+                         [&](const Condition& c) { return renamedVariants.contains(c.mod); }))
+            return;
+        std::vector<Condition> conditions;
+        for (auto c : rule.conditions) {
+            c.mod = canonical(c.mod);
+            if (std::find(conditions.begin(), conditions.end(), c) == conditions.end())
+                conditions.push_back(std::move(c));
+        }
+        rule.conditions = std::move(conditions);
+        for (auto& criterion : rule.criteria) {
+            criterion.mod = canonical(criterion.mod);
+            std::set<std::string> members;
+            for (const auto& member : criterion.members)
+                members.insert(canonical(member));
+            criterion.members = std::move(members);
+        }
+    }
+    std::map<int, Text> instilledPassives;
+    bool offersInstilling(const Rule& rule) const {
+        auto eligible = [](const std::string& category) { return category == "Amulets" || category == "Helmets"; };
+        if (const auto* item = selectedUnique(rule))
+            return item->modifiers.mods.contains("unique/UniqueCanBeInstilled") ||
+                   std::any_of(item->bases.begin(), item->bases.end(), [&](const std::string& path) {
+                       auto cat = categoryOfBase.find(path);
+                       return cat != categoryOfBase.end() && eligible(cat->second);
+                   });
+        return rule.category == anyType || eligible(rule.category);
+    }
     const UniqueItem* selectedUnique(const Rule& rule) const {
         if (rule.rarity != 3 || rule.uniqueItem.empty())
             return nullptr;
@@ -81,14 +125,8 @@ struct Catalog {
     std::vector<std::set<std::string>> modPools;
     std::unordered_map<std::string, size_t> poolByBase;
 
-    std::set<std::string> availableMods(const Rule& rule) const {
+    std::set<std::string> availablePoolMods(const Rule& rule) const {
         const auto& category = categories.at(rule.category);
-        if (auto unique = selectedUnique(rule)) {
-            std::set<std::string> keys;
-            for (const auto& [key, mod] : unique->modifiers.mods)
-                keys.insert(key);
-            return keys;
-        }
         std::set<size_t> pools;
         if (rule.bases.empty())
             pools.insert(category.poolIds.begin(), category.poolIds.end());
@@ -148,11 +186,14 @@ struct Catalog {
                 auto& mod = category.mods[modId];
                 def.at("text").get_to(mod.text);
                 mod.desecrated = def.value("desecrated", false);
+                mod.explicitOnly = def.value("explicitOnly", false);
                 if (def.contains("divisors"))
                     def.at("divisors").get_to(mod.divisors);
                 mod.icon = def.value("icon", def.value("abyss", false) ? "abyss" : "");
-                mod.values = std::clamp(static_cast<int>(def.at("stats").size()), 1, 2);
-                mod.generation = def.value("affix", "") == "prefix" ? 1 : 2;
+                mod.values = std::clamp(def.value("values", static_cast<int>(def.at("stats").size())), 0, 2);
+                auto affix = def.value("affix", "");
+                mod.generation = affix == "implicit" ? implicitGroup : affix == "prefix" ? 1 : 2;
+                category.hasImplicits |= mod.generation == implicitGroup;
                 if (!def.at("stats").empty()) {
                     mod.primaryStat = def.at("stats")[0].get<std::string>();
                     category.groupsByStat[mod.primaryStat].push_back(modId);
@@ -160,11 +201,13 @@ struct Catalog {
                 for (auto& [id, row] : def.at("tiers").items()) {
                     int tier = row.at(0).get<int>();
                     mod.byId[id] = tier;
-                    category.sidesById[id] |= mod.generation;
+                    if (mod.generation != implicitGroup)
+                        category.sidesById[id] |= mod.generation;
                     if (!row.at(1).is_null()) {
                         auto hash = row.at(1).get<uint32_t>();
                         mod.byHash[hash] = tier;
-                        category.sidesByHash[hash] |= mod.generation;
+                        if (mod.generation != implicitGroup)
+                            category.sidesByHash[hash] |= mod.generation;
                     }
                     mod.tiers.insert(tier);
                     if (row.size() >= 4) {
@@ -188,6 +231,7 @@ struct Catalog {
         Category all;
         all.ru = "Любой тип";
         for (const auto& [key, cat] : result.categories) {
+            all.hasImplicits |= cat.hasImplicits;
             all.poolIds.insert(all.poolIds.end(), cat.poolIds.begin(), cat.poolIds.end());
             all.bases.insert(cat.bases.begin(), cat.bases.end());
             all.defences.insert(cat.defences.begin(), cat.defences.end());
@@ -259,9 +303,32 @@ struct Catalog {
                     for (const auto& alias : row.at("ids"))
                         mod.byId.emplace(alias.get<std::string>(), 0);
                     const auto& units = row.at("divisors");
-                    mod.values = std::min<int>(2, static_cast<int>(units.size()));
+                    mod.valueOffset = row.value("valueOffset", 0);
+                    mod.passiveHash = row.value("passiveHash", false);
+                    mod.allowEnchant = row.value("allowEnchant", false);
+                    if (mod.valueOffset < 0 || mod.valueOffset > 1)
+                        throw std::runtime_error("invalid unique modifier value offset: " + id);
+                    if (row.contains("matchValue"))
+                        mod.requiredFirstValue = row.at("matchValue").get<int>();
+                    mod.values = std::min<int>(2 - mod.valueOffset, static_cast<int>(units.size()));
                     for (int i = 0; i < mod.values; ++i)
                         mod.divisors[i] = units[i].get<float>();
+                    if (row.contains("variants"))
+                        for (const auto& [value, label] : row.at("variants").items()) {
+                            auto& variant = item.modifiers.mods.emplace("unique/" + id + "/" + value, mod).first->second;
+                            variant.requiredFirstValue = std::stoi(value);
+                            label.get_to(variant.text);
+                            if (row.value("instillableNotables", false))
+                                result.instilledPassives.emplace(*variant.requiredFirstValue, variant.text);
+                        }
+                    if (row.contains("variantAliases")) {
+                        const std::string prefix = "unique/" + id + "/";
+                        for (const auto& [alias, target] : row.at("variantAliases").items()) {
+                            std::string key = prefix + target.get<std::string>();
+                            item.modifiers.mods.at(key).alternateFirstValues.push_back(std::stoi(alias));
+                            result.renamedVariants.emplace(prefix + alias, key);
+                        }
+                    }
                 }
             }
         return result;

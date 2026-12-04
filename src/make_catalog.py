@@ -86,9 +86,9 @@ def plain_text(text):
     return re.sub(r"\[(?:[^\]|]+\|)?([^\]]+)\]", r"\1", text)
 
 
-def stat_translations(resources, mods):
+def stat_translations(resources, mods, filename="stat_descriptions.csd"):
     stats = {stat["id"] for mod in mods.values() for stat in mod["stats"]}
-    source = resources / "autocraft/descriptions/stat_descriptions.csd"
+    source = resources / "autocraft/descriptions" / filename
     templates = {}
     placeholder = re.compile(r"\{(\d+)(?::[^}]+)?\}")
     for block in source.read_text(encoding="utf-16").split("description\n")[1:]:
@@ -138,6 +138,7 @@ def desecrated_label(mod, templates):
 
 
 DISPLAY_DIVISORS = {
+    "local_flask_gain_X_charges_every_minute": 60, "map_player_dodge_roll_base_travel_distance": 10,
     "generate_x_charges_for_charms_per_minute": 60, "generate_x_charges_for_life_flasks_per_minute": 60,
     "generate_x_charges_for_mana_flasks_per_minute": 60, "life_regeneration_rate_per_minute_%": 60,
     "base_thorns_critical_strike_chance": 100, "fire_spell_additional_critical_strike_chance_permyriad": 100,
@@ -262,6 +263,88 @@ def base_stats(item, mods):
     return ["\n".join(rows) for rows in lines]
 
 
+def inventory_affixes(entry, items, mods, templates, affix_names, icons):
+    bases = {(items[b]["domain"], frozenset(items[b]["tags"])) for b in entry["bases"]}
+    families = {}
+    for key, mod in mods.items():
+        if mod["generation_type"] in ("prefix", "suffix", "corrupted") and any(
+                domain == mod["domain"] and can_spawn(mod, tags) for domain, tags in bases):
+            families.setdefault((mod["generation_type"], mod["type"]), []).append((key, mod))
+
+    for (side, family), rows in sorted(families.items()):
+        levels = sorted({m["required_level"] for _, m in rows}, reverse=True)
+        representative = max((m for _, m in rows), key=lambda m: (m["text"].count("("), m["required_level"]))
+        stats = representative["stats"]
+        label = plain_text(representative["text"])
+        if len(levels) > 1:
+            ranges = r"\(\d+(?:\.\d+)?-\d+(?:\.\d+)?\)"
+            label = re.sub(ranges if re.search(ranges, label) else r"\d+(?:\.\d+)?", "#", label)
+        key = f"inventory/{side}/{family}"
+        block = entry["mods"][key] = {
+            "text": [s.replace("\n", " · ") for s in (label, translated_stat(representative, templates, label))],
+            "icon": icons.get(stats[0]["id"], "TypeRelics" if representative["domain"] == "sanctum_relic" else "GearFlask"),
+            "affix": "implicit" if side == "corrupted" else side,
+            "stats": [s["id"] for s in stats], "tiers": {},
+        }
+        if side in ("prefix", "suffix"):
+            block["explicitOnly"] = True
+        if side == "corrupted":
+            block["text"] = [block["text"][0] + " · Corrupted", block["text"][1] + " · Осквернение"]
+        units = [DISPLAY_DIVISORS.get(s["id"], 1) * (-1 if s["max"] < 0 else 1) for s in stats]
+        if any(unit != 1 for unit in units):
+            block["divisors"] = (units + [1, 1])[:2]
+        for id_, mod in rows:
+            affix = affix_names.get(id_, "")
+            names_for_tier = [mod["name"], *(re.findall(r"\{([^{}]+)\}", affix) or [affix])]
+            block["tiers"][id_] = [levels.index(mod["required_level"]) + 1, None,
+                                   list(dict.fromkeys(filter(None, names_for_tier))),
+                                   [[s["min"], s["max"]] for s in mod["stats"]]]
+    rolled = list(entry["mods"].items())
+    pools = {}
+    for path in entry["bases"]:
+        base = items[path]
+        allowed = [key for key, block in rolled
+                   if any(can_spawn(mods[id_], base["tags"]) for id_ in block["tiers"])]
+        for id_ in base["implicits"]:
+            mod = mods[id_]
+            key = "implicit/" + id_
+            text = plain_text(mod["text"])
+            entry["mods"][key] = {
+                "text": [text, translated_stat(mod, templates, text)], "affix": "implicit",
+                "icon": "TypeCharms", "stats": [s["id"] for s in mod["stats"]], "values": 0,
+                "tiers": {id_: [1, None, [], [[s["min"], s["max"]] for s in mod["stats"]]]},
+            }
+            allowed.append(key)
+        pools.setdefault(tuple(allowed), []).append(path)
+    entry["pools"] = [{"bases": paths, "mods": keys} for keys, paths in pools.items()]
+
+
+def add_inventory_categories(result, en, ru, items, art, mods, templates, affix_names, icons):
+    categories = result["categories"]
+    groups = (
+        ("Life Flasks", "Флаконы жизни", r"Flasks/FourFlaskLife[0-9]+"),
+        ("Mana Flasks", "Флаконы маны", r"Flasks/FourFlaskMana[0-9]+"),
+        ("Charms", "Обереги", r"Flasks/FourCharm[0-9]+"),
+        ("Relics", "Реликвии", r"Relics/SanctumRelic[0-9]+x[0-9]+"),
+    )
+    known = {base for category in categories.values() for base in category["bases"]}
+    for category, label, pattern in groups:
+        bases = {base: [name, ru.get(base, name)] for base, name in sorted(en.items())
+                 if base not in known and re.fullmatch("Metadata/Items/" + pattern, base)}
+        if bases:
+            entry = {"ru": label, "bases": bases, "mods": {}, "pools": []}
+            for base in bases:
+                item = items[base]
+                image = item["visual_identity"]["dds_file"].removesuffix(".dds") + ".png"
+                level = (item.get("requirements") or {}).get("level") or 0
+                result["baseDetails"][base] = [art[image], level, ["", ""], base_stats(item, {})]
+            inventory_affixes(entry, items, mods, templates, affix_names, icons)
+            combined = categories.setdefault(category, {"ru": label, "bases": {}, "mods": {}, "pools": []})
+            combined["bases"].update(bases)
+            combined["mods"].update(entry["mods"])
+            combined["pools"].extend(entry["pools"])
+
+
 def generate(resources, base_items, mod_export):
     folder = resources / "mod_categories"
     waystone_icons = {path.stem for path in Path(__file__).with_name("icons").glob("Map*.png")}
@@ -363,6 +446,11 @@ def generate(resources, base_items, mod_export):
                 affix = mod["affix"]
                 mod["text"][0] += " · " + affix
                 mod["text"][1] += " · " + {"prefix": "префикс", "suffix": "суффикс"}.get(affix, affix)
+    inventory_mods = {key: mod for key, mod in mods.items()
+                      if mod["domain"] in ("flask", "sanctum_relic") and not mod["is_essence_only"]}
+    inventory_text = stat_translations(resources, inventory_mods)
+    inventory_text.update(stat_translations(resources, inventory_mods, "sanctum_relic_stat_descriptions.csd"))
+    add_inventory_categories(result, en, ru, items, art, inventory_mods, inventory_text, affix_names, equipment_icons)
     result["uniqueItems"] = read(Path(__file__).with_name("unique_items.json"))
     return result
 

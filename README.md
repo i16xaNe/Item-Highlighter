@@ -16,7 +16,7 @@ Use the x64 Developer PowerShell for Visual Studio 2022 with MSVC and the Window
 .\build.ps1 -Sdk 'C:\SDK\ExamplePlugin\POEFixer'
 ```
 
-The script writes the DLL and catalog to `build`. Use `-Out` to choose another folder.
+The script writes the DLL and catalog to `build/<plugin-version>/`. Use `-Out` to choose another folder.
 
 To regenerate the bundled catalog, use Fixer's resources and the PoE 2 `base_items.min.json` and `mods.min.json` exports from [RePoE](https://repoe-fork.github.io/).
 

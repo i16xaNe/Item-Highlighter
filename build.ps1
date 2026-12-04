@@ -1,12 +1,22 @@
 param(
     [Parameter(Mandatory)][string]$Sdk,
-    [string]$Out = (Join-Path $PSScriptRoot 'build')
+    [string]$Out
 )
 $ErrorActionPreference = 'Stop'
 $sdkRoot = (Resolve-Path -LiteralPath $Sdk).Path
 $source = Join-Path $PSScriptRoot 'src'
+if (!$Out) {
+    $metadata = Get-Content -LiteralPath (Join-Path $source 'ItemHighlighter.cpp') -Raw
+    if ($metadata -notmatch 'POEFIXER_PLUGIN_INFO\(\s*"ItemHighlighter"\s*,\s*ITEM_HIGHLIGHTER_NAME\s*,\s*"(?<version>\d+\.\d+\.\d+)"') {
+        throw 'Cannot determine the plugin version from POEFIXER_PLUGIN_INFO.'
+    }
+    $buildRoot = Join-Path $PSScriptRoot 'build'
+    $Out = Join-Path $buildRoot $Matches.version
+} else {
+    $buildRoot = $Out
+}
 $build = [IO.Directory]::CreateDirectory($Out).FullName
-$objects = [IO.Directory]::CreateDirectory((Join-Path $build 'obj')).FullName
+$objects = [IO.Directory]::CreateDirectory((Join-Path $buildRoot 'obj')).FullName
 & "$source/embed-icon.ps1" -Directory "$source/icons" -Output "$objects/MechanicIcons.inc"
 $flags = @('/nologo', '/EHsc', '/std:c++20', '/utf-8', '/O2', '/MD', '/DNDEBUG',
            '/DNOMINMAX', '/D_CRT_SECURE_NO_WARNINGS', "/I$sdkRoot", "/I$sdkRoot/imgui", "/I$source")
