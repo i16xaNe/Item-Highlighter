@@ -14,11 +14,11 @@ inline ImVec4 rgbVector(int rgb) {
     return ImGui::ColorConvertU32ToFloat4(rgba(rgb, 255));
 }
 inline bool parseRgb(const char* input, int& rgb) {
-    int r = 0, g = 0, b = 0, end = -1;
+    int r = 0, g = 0, b = 0;
     for (auto format :
          {" RGB ( %3d , %3d , %3d ) %n", " rgb ( %3d , %3d , %3d ) %n", " %3d , %3d , %3d %n"}) {
-        std::sscanf(input, format, &r, &g, &b, &end);
-        if (end < 0 || input[end] != '\0')
+        int end = -1;
+        if (std::sscanf(input, format, &r, &g, &b, &end) != 3 || end < 0 || input[end] != '\0')
             continue;
         if (r < 0 || r > 255 || g < 0 || g > 255 || b < 0 || b > 255)
             return false;

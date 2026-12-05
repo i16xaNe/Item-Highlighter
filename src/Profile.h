@@ -62,7 +62,6 @@ struct Rule {
     std::vector<Criterion> criteria;
     std::string name;
     std::string uniqueItem;
-    int instilledPassive = 0;
     void removeCriterionMod(const std::string& id) {
         std::erase_if(criteria, [&](Criterion& key) {
             if (!key.group())
@@ -86,7 +85,7 @@ struct Rule {
     }
     NLOHMANN_DEFINE_TYPE_INTRUSIVE_ONLY_SERIALIZE(Rule, category, bases, level, minRequired, minAdditional,
                                                   enabled, conditions, maxLevel, rarity, minItemLevel, minFreePrefixes,
-                                                  minFreeSuffixes, color, additionalColor, markBest, criteria, minDangerous, dangerColor, name, uniqueItem, instilledPassive)
+                                                  minFreeSuffixes, color, additionalColor, markBest, criteria, minDangerous, dangerColor, name, uniqueItem)
     friend void from_json(const json& j, Rule& rule) {
         Rule r;
         r.name = j.value("name", std::string{});
@@ -107,7 +106,6 @@ struct Rule {
             r.minRequired = std::clamp(j.value("needed", 1), 1, static_cast<int>(r.conditions.size()));
         r.minAdditional = j.value("minAdditional", r.minAdditional);
         r.rarity = j.value("rarity", r.rarity);
-        r.instilledPassive = std::clamp(j.value("instilledPassive", 0), 0, 65535);
         if (r.rarity == 3)
             r.uniqueItem = j.value("uniqueItem", std::string{});
         r.minFreePrefixes = j.value("minFreePrefixes", 0);
@@ -125,32 +123,12 @@ struct Profile {
     std::string name;
     std::vector<Rule> rules;
     std::array<bool, 3> scopes{true, true, true};
-    std::set<std::string> groundUniques;
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE_ONLY_SERIALIZE(Profile, name, rules, scopes, groundUniques)
-    friend void from_json(const json& j, Profile& p) {
-        Profile fresh;
-        fresh.name = j.value("name", fresh.name);
-        fresh.rules = j.value("rules", fresh.rules);
-        fresh.scopes = j.value("scopes", fresh.scopes);
-        if (j.contains("groundUniques"))
-            j.at("groundUniques").get_to(fresh.groundUniques);
-        else if (j.contains("rules"))
-            for (const auto& rule : j.at("rules"))
-                if (rule.value("markOnGround", false) && rule.value("enabled", true) && rule.value("rarity", -1) == 3)
-                    fresh.groundUniques.insert(rule.value("uniqueItem", std::string{}));
-        fresh.groundUniques.erase("");
-        p = std::move(fresh);
-    }
+    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(Profile, name, rules, scopes)
 };
 struct Settings {
     int version = 2, active = 0, language = 0;
     std::vector<Profile> profiles;
-    int alertScale = 100;
-    float alertX = 0.f, alertY = 0.f;
-    bool showDropAlerts = true;
-    int dragKey = 0x10;
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(Settings, version, active, language, profiles, alertScale, alertX, alertY,
-                                                showDropAlerts, dragKey)
+    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(Settings, version, active, language, profiles)
     static Settings example(bool ru) {
         Rule boots;
         boots.category = "Boots";
@@ -167,11 +145,6 @@ struct Settings {
         version = 2;
         active = std::clamp(active, 0, static_cast<int>(profiles.size()) - 1);
         language = std::clamp(language, 0, 2);
-        alertScale = std::clamp(alertScale, 50, 200);
-        if (dragKey <= 1 || dragKey > 254)
-            dragKey = 0x10;
-        alertX = std::clamp(alertX, 0.f, 1.f);
-        alertY = std::clamp(alertY, 0.f, 1.f);
         for (auto& p : profiles)
             for (auto& r : p.rules) {
                 r.level = std::clamp(r.level, 1, 100);

@@ -151,7 +151,8 @@ void Highlighter::rankingEditor(Rule& r, const Category& cat) {
     for (const auto& c : r.conditions) {
         if (!c.enabled || c.role == ModRole::Dangerous || !cat.mods.contains(c.mod))
             continue;
-        choices.push_back({c.mod, criterionName(cat, c.mod), cat.mods.at(c.mod).icon});
+        const auto& mod = cat.mods.at(c.mod);
+        choices.push_back({c.mod, criterionName(cat, c.mod), mod.icon, nullptr, modifierSection(mod)});
     }
     auto available = [&](const std::string& current) {
         std::vector<Choice> options;
@@ -260,7 +261,7 @@ void Highlighter::rankingEditor(Rule& r, const Category& cat) {
             }
             ImGui::EndDisabled();
             ImGui::SameLine();
-            if (ImGui::Button("X###removeCriterion", {ImGui::GetFrameHeight(), 0})) {
+            if (PluginUi::SubtleButton(ICON_FA_XMARK "###removeCriterion", {buttonSize, buttonSize})) {
                 from = i;
                 to = -1;
             }
@@ -281,7 +282,7 @@ void Highlighter::rankingEditor(Rule& r, const Category& cat) {
                             [&](const Criterion& criterion) { return criterion.mod == choice.id; });
     });
     std::string added;
-    ImGui::SetNextItemWidth(-1);
+    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, 38.f * ImGui::GetFontSize()));
     ImGui::BeginDisabled(!hasUnused);
     if (select("##addCriterion", tr("+ Add criterion", "+ Добавить критерий"), added,
                [&] { return available({}); })) {

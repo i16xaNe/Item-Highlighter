@@ -1,5 +1,5 @@
 #pragma once
-#include "GroundDrops.h"
+#include "Inventory.h"
 #include <chrono>
 #include <condition_variable>
 #include <memory>
@@ -42,9 +42,6 @@ inline void markWinners(std::vector<Highlight>& boxes, std::vector<uintptr_t>& p
 struct Frame {
     uint64_t area = 0;
     std::vector<Highlight> boxes;
-    std::vector<GroundDrop> ground;
-    DropPosition playerPosition;
-    bool playerValid = false;
     Clock::time_point at{};
 };
 class Scanner {
@@ -67,7 +64,6 @@ class Scanner {
         Clock::time_point readAt;
     };
     std::unordered_map<uintptr_t, Cached> cache;
-    GroundDrops groundDrops;
     uint64_t lastArea = 0;
     uint64_t selectionEpoch = 0, lastSelectionEpoch = 0;
     std::vector<uintptr_t> previousWinners;
@@ -85,7 +81,6 @@ class Scanner {
             lastSelectionEpoch = selection;
         }
         if (out.area != lastArea) {
-            groundDrops.clear();
             cache.clear();
             lastArea = out.area;
         }
@@ -188,8 +183,7 @@ class Scanner {
                     continue;
                 const ItemDetails* details = nullptr;
                 const int minItemLevel = r.usesLevelFilters() ? r.minItemLevel : 0;
-                const bool checkInstilling = r.instilledPassive && catalog->offersInstilling(r);
-                const bool needsDetails = checkDanger || checkInstilling || minItemLevel > 0 || r.rarity >= 0 || r.minFreePrefixes || r.minFreeSuffixes ||
+                const bool needsDetails = checkDanger || minItemLevel > 0 || r.rarity >= 0 || r.minFreePrefixes || r.minFreeSuffixes ||
                                           (!r.conditions.empty() && (r.minRequired || r.minAdditional ||
                                                                      (r.markBest && !r.criteria.empty())));
                 if (v.npc && needsDetails) {
@@ -224,8 +218,6 @@ class Scanner {
                     continue;
                 const auto& mods = unique ? unique->modifiers : *v.cat;
                 if (details && !checkDanger) {
-                    if (checkInstilling && !hasInstilledPassive(details->rolls, r.instilledPassive))
-                        continue;
                     if (minItemLevel > 0 && details->itemLevel < minItemLevel)
                         continue;
                     if (r.rarity >= 0 && r.rarity != details->rarity)
@@ -263,9 +255,6 @@ class Scanner {
                                  std::make_move_iterator(shopMatches.end()));
             }
         }
-        out.playerPosition = {player.WorldX, player.WorldY, player.WorldZ};
-        out.playerValid = player.IsValid;
-        out.ground = groundDrops.scan(*ctx, *catalog, p, player, inventories, w, h);
         if (out.area != ctx->Game.GetAreaChangeCounter())
             return {};
         if (p.scopes[Shop])
@@ -334,7 +323,6 @@ class Scanner {
         wake.notify_all();
         if (worker.joinable())
             worker.join();
-        groundDrops.clear();
         cache.clear();
         previousWinners.clear();
         frame = {};

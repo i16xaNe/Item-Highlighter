@@ -138,6 +138,8 @@ def desecrated_label(mod, templates):
 
 
 DISPLAY_DIVISORS = {
+    "base_life_regeneration_rate_per_minute": 60, "generate_x_charges_for_any_flask_per_minute": 60,
+    "melee_range_+": 10,
     "local_flask_gain_X_charges_every_minute": 60, "map_player_dodge_roll_base_travel_distance": 10,
     "generate_x_charges_for_charms_per_minute": 60, "generate_x_charges_for_life_flasks_per_minute": 60,
     "generate_x_charges_for_mana_flasks_per_minute": 60, "life_regeneration_rate_per_minute_%": 60,
@@ -345,6 +347,58 @@ def add_inventory_categories(result, en, ru, items, art, mods, templates, affix_
             combined["pools"].extend(entry["pools"])
 
 
+def add_item_implicits(categories, items, mods, resources, icons):
+    bases = {path for category in categories.values() for path in category["bases"]}
+    corrupt = {key: mod for key, mod in mods.items()
+               if mod["generation_type"] == "corrupted" and mod.get("text")}
+    native = {key: mods[key] for path in bases for key in items[path]["implicits"] if mods[key].get("text")}
+    templates = stat_translations(resources, {**native, **corrupt})
+    for category in categories.values():
+        known = {id_: key for key, block in category["mods"].items() if block["affix"] == "implicit"
+                 for id_ in block["tiers"]}
+        regrouped = {}
+        for pool in category["pools"]:
+            regular = [key for key in pool["mods"] if category["mods"][key]["affix"] != "implicit"]
+            for path in pool["bases"]:
+                base = items[path]
+                rolled = [id_ for id_, mod in corrupt.items()
+                          if mod["domain"] == base["domain"] and can_spawn(mod, base["tags"])]
+                available = []
+                for id_ in [id_ for id_ in base["implicits"] if id_ in native] + rolled:
+                    mod = mods[id_]
+                    corrupted = id_ in corrupt
+                    key = known.setdefault(id_, ("corrupted/" if corrupted else "implicit/") + id_)
+                    if key not in category["mods"]:
+                        stats = mod["stats"][:2]
+                        text = plain_text(mod["text"])
+                        offset = int(len(stats) == 2 and ("_hidden_" in stats[0]["id"] or
+                                     stats[0]["max"] == stats[0]["min"] == 0))
+                        visible = [s for s in stats[offset:] if s["min"] or s["max"]]
+                        en, ru = (s.replace("\n", " · ") for s in (text, translated_stat(mod, templates, text)))
+                        if stats and re.fullmatch(r"tower_add_\w+_to_X_maps", stats[0]["id"]):
+                            en = en.partition("·")[0].rstrip() + " · # uses remaining"
+                            ru = ru.partition("·")[0].rstrip() + " · Осталось использований: #"
+                        block = category["mods"][key] = {
+                            "text": [en, ru], "affix": "implicit", "stats": [s["id"] for s in stats],
+                            "values": len(visible) if re.search(r"\d", text) else 0,
+                            "tiers": {id_: [0, None, [], [[s["min"], s["max"]] for s in stats]]},
+                        }
+                        if stats and stats[0]["id"] in icons:
+                            block["icon"] = icons[stats[0]["id"]]
+                        if offset:
+                            block["valueOffset"] = offset
+                        divisors = [DISPLAY_DIVISORS.get(s["id"], 1) *
+                                    (-1 if s["max"] < 0 and "reduced" in text.lower() else 1) for s in visible]
+                        if any(v != 1 for v in divisors):
+                            block["divisors"] = (divisors + [1, 1])[:2]
+                    if corrupted:
+                        category["mods"][key]["icon"] = "VaalOrb"
+                        category["mods"][key]["corrupted"] = True
+                    available.append(key)
+                regrouped.setdefault(tuple(regular + sorted(set(available))), []).append(path)
+        category["pools"] = [{"bases": paths, "mods": keys} for keys, paths in regrouped.items()]
+
+
 def generate(resources, base_items, mod_export):
     folder = resources / "mod_categories"
     waystone_icons = {path.stem for path in Path(__file__).with_name("icons").glob("Map*.png")}
@@ -451,6 +505,12 @@ def generate(resources, base_items, mod_export):
     inventory_text = stat_translations(resources, inventory_mods)
     inventory_text.update(stat_translations(resources, inventory_mods, "sanctum_relic_stat_descriptions.csd"))
     add_inventory_categories(result, en, ru, items, art, inventory_mods, inventory_text, affix_names, equipment_icons)
+    for path, detail in result["baseDetails"].items():
+        properties = items[path]["properties"]
+        defence = sum((properties.get(stat) or {}).get("max", 0) for stat in ("armour", "evasion", "energy_shield", "ward"))
+        if defence:
+            detail.append(defence)
+    add_item_implicits(result["categories"], items, mods, resources, equipment_icons)
     result["uniqueItems"] = read(Path(__file__).with_name("unique_items.json"))
     return result
 

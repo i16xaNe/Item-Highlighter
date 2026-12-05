@@ -4,8 +4,6 @@ Item Highlighter is a Windows x64 plugin for PoE 2 Fixer. It highlights items th
 
 Set rarity to **Unique** to choose a named item and filter its rolls. The catalog pairs [PoE2DB unique items](https://poe2db.tw/us/Unique_item) with modifier IDs from [RePoE](https://repoe-fork.github.io/).
 
-Open **Ground uniques** to choose which unique drops to track for the active profile. Their names appear on the ground, including on unidentified drops that Fixer recognizes. Drop notifications point toward each item until pickup. You can turn notifications off, adjust their size, or hold Shift and drag one to move them. The move key is configurable.
-
 ## Install
 
 In Fixer, open **Plugins → Plugin Manager → Add from GitHub**, paste `https://github.com/i16xaNe/ItemHighlighter`, and click **Add**. For a manual install, close Fixer and extract [ItemHighlighter.zip](https://github.com/i16xaNe/ItemHighlighter/releases/latest/download/ItemHighlighter.zip) into the Fixer folder. Profiles are stored in `Plugins\ItemHighlighter\config\profiles.json`.

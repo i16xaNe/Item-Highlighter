@@ -111,14 +111,14 @@ inline ItemDetails readDetails(const PluginSDK::Context& ctx, const PluginSDK::I
     result.rarity = mods.Rarity;
     result.itemLevel = mods.ItemLevel;
     result.identified = item.IsIdentified || mods.IsIdentified;
-    if (!result.identified)
-        return result;
     if (result.rarity == 3)
         result.uniqueName = item.UniqueName.empty() ? ctx.Inventory.ReadItemUniqueName(item.Address) : item.UniqueName;
     result.rolls.reserve(mods.ExplicitMods.size() + mods.ImplicitMods.size() + mods.EnchantMods.size() +
                          mods.HellscapeMods.size() + mods.CrucibleMods.size());
     for (auto list : {&mods.ExplicitMods, &mods.ImplicitMods, &mods.EnchantMods, &mods.HellscapeMods,
                       &mods.CrucibleMods}) {
+        if (!result.identified && list != &mods.ImplicitMods)
+            continue;
         for (auto& m : *list)
             result.rolls.push_back({m.Id,
                                     m.Hash32,

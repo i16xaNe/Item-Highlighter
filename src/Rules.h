@@ -18,6 +18,8 @@ struct Roll {
     bool operator==(const Roll&) const = default;
 };
 inline bool fits(const ModType::Range& range, const Roll& roll) {
+    if (range.limits.size() > roll.values.size())
+        return false;
     for (size_t i = 0; i < range.limits.size(); ++i)
         if (!(roll.values[i] >= range.limits[i][0] && roll.values[i] <= range.limits[i][1]))
             return false;
@@ -30,30 +32,33 @@ inline float displayRollValue(const ModType& type, const Roll& roll, int compone
 inline bool matchesPassiveHash(float value, int hash) {
     return value == hash || (hash >= 32768 && value == hash - 65536);
 }
-inline bool hasInstilledPassive(const std::vector<Roll>& rolls, int hash) {
-    return std::any_of(rolls.begin(), rolls.end(), [&](const Roll& roll) {
-        return roll.enchantMod && (roll.stat == "mod_granted_passive_hash" || roll.stat == "mod_granted_passive_hash_2" ||
-               roll.stat == "mod_granted_passive_hash_3" || roll.stat == "mod_granted_passive_hash_4") &&
-               matchesPassiveHash(roll.values[0], hash);
-    });
-}
 inline bool accepts(const Category& category, const ModType& type, const Condition& c, const Roll& roll,
                     int* matchedTier = nullptr) {
+    if (c.useMin && (c.component < 0 || c.component >= type.values))
+        return false;
     if (type.generation == implicitGroup) {
-        if (!roll.implicitMod || (c.useMin && c.component >= type.values))
+        if (!roll.implicitMod)
             return false;
-        if (!type.byId.contains(roll.id) && !type.byHash.contains(roll.hash) &&
-            (type.primaryStat != roll.stat || (!roll.id.empty() && roll.id != roll.stat && roll.id != roll.affix)))
-            return false;
+        if (!type.byId.contains(roll.id) && !type.byHash.contains(roll.hash)) {
+            if (type.primaryStat.empty() || type.primaryStat != roll.stat ||
+                (!roll.id.empty() && roll.id != roll.stat && roll.id != roll.affix))
+                return false;
+            const auto group = category.groupsByStat.find(roll.stat);
+            if (group == category.groupsByStat.end() ||
+                std::count_if(group->second.begin(), group->second.end(), [&](const auto& key) {
+                    return category.mods.at(key).generation == implicitGroup;
+                }) != 1)
+                return false;
+        }
         if (matchedTier)
             *matchedTier = 0;
         return !c.tier && (!c.useMin || displayRollValue(type, roll, c.component) >= c.minimum);
     }
-    if (type.explicitOnly && !roll.explicitMod)
+    if (roll.implicitMod || (type.explicitOnly && !roll.explicitMod))
         return false;
     if (type.generation == 3) {
         const bool readableSource = roll.explicitMod || (type.allowEnchant && roll.enchantMod);
-        if (!readableSource || !type.byId.contains(roll.id) || (c.useMin && c.component >= type.values))
+        if (!readableSource || !type.byId.contains(roll.id))
             return false;
     }
     if (type.requiredFirstValue && !(type.passiveHash ? matchesPassiveHash(roll.values[0], *type.requiredFirstValue)
@@ -367,7 +372,7 @@ inline std::optional<int> matchColor(const Rule& rule, const Category& category,
             choices[j].push_back(i);
             if (ranked) {
                 const auto& type = **matched;
-                float value = type.generation == 3 && c.component >= type.values
+                float value = c.component < 0 || c.component >= type.values
                                   ? 0.f : displayRollValue(type, rolls[j], c.component);
                 if (std::isfinite(value))
                     ranked->push_back({j, tier, value});

@@ -7,11 +7,14 @@
 #include <wrl/client.h>
 
 namespace items {
+struct ModifierSection;
 struct Choice {
     std::string id, label;
     std::string icon;
     const Catalog::UniqueItem* unique = nullptr;
+    const ModifierSection* section = nullptr;
 };
+const ModifierSection* modifierSection(const ModType& mod);
 void drawStar(ImDrawList* dl, ImVec2 center, float radius);
 class Highlighter final : public PluginSDK::Plugin {
     Catalog catalog;
@@ -28,12 +31,7 @@ class Highlighter final : public PluginSDK::Plugin {
         int width = 0, height = 0;
     };
     std::unordered_map<std::string, IconTexture> iconTextures;
-    void drawModIcon(const std::string& icon, ImVec2 pos, float size, int sprite = -1, ImDrawList* target = nullptr);
-    void drawGroundDrops(ImDrawList* draw, ImVec2 origin, ImVec2 size, const Frame& frame);
-    bool draggingAlert = false, alertInput = false, leftWasDown = false;
-    ImVec2 alertGrab{};
-    void setAlertInput(bool active);
-    void stopAlertDrag();
+    void drawModIcon(const std::string& icon, ImVec2 pos, float size, int sprite = -1);
     void drawRuleIcon(const Rule& rule, ImVec2 pos, float size);
     void modIconBeforeText(const std::string& icon, int sprite = -1);
     void uniqueTooltip(const Catalog::UniqueItem& item);
@@ -43,7 +41,6 @@ class Highlighter final : public PluginSDK::Plugin {
         ImFont* font = nullptr;
         float fontSize = 0, labelWidth = 0;
         std::vector<Choice> options;
-        size_t rows = 0;
     } basePicker;
     Criterion groupDraft;
     int editGroupIndex = -1;
@@ -86,7 +83,6 @@ class Highlighter final : public PluginSDK::Plugin {
     void rankingPreview(const Rule& r, const Category& cat);
     void preview();
     void display();
-    void groundItems();
   public:
     const char* GetName() const override;
     bool WantsOverlay() const override;

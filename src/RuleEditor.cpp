@@ -4,6 +4,58 @@
 #include <charconv>
 
 namespace items {
+struct ModifierSection {
+    const char* en;
+    const char* ru;
+    std::initializer_list<std::string_view> icons;
+};
+
+const ModifierSection* modifierSection(const ModType& mod) {
+    static const ModifierSection sections[] = {
+        {"Resistances", "Сопротивления", {"GearFireRes", "GearColdRes", "GearLightningRes", "GearChaosRes", "GearElementRes", "GearMixedRes"}},
+        {"Attributes", "Атрибуты", {"GearStrength", "GearDexterity", "GearIntelligence", "GearAttributes"}},
+        {"Life, mana and spirit", "Здоровье, мана и дух", {"GearLife", "GearLifeGain", "GearLifeLeech", "GearLifeRegen", "GearMana", "GearManaGain", "GearManaLeech", "GearManaRegen", "GearSpirit"}},
+        {"Defences", "Защита", {"GearArmour", "GearArmourMix", "GearBlock", "GearDeflect", "GearEnergyShield", "GearEvasion", "GearRecharge", "GearCritGuard", "GearStunThreshold", "GearThorns"}},
+        {"Damage", "Урон", {"GearPhysical", "GearColdDamage", "GearFireDamage", "GearLightningDamage", "GearChaosDamage", "GearElementDamage", "GearPenetration", "GearArmourBreak"}},
+        {"Critical strikes and accuracy", "Критические удары и меткость", {"GearCritChance", "GearCritDamage", "GearAccuracy"}},
+        {"Speed and cooldowns", "Скорость и перезарядка", {"GearMovement", "GearAttackSpeed", "GearCastSpeed", "GearCooldown", "GearReload"}},
+        {"Ailments and debuffs", "Состояния и ослабления", {"GearAilment", "GearBleed", "GearBlind", "GearFreeze", "GearIgnite", "GearPoison", "GearShock", "GearPin", "GearStun", "GearKnockback", "GearCurse", "GearMark"}},
+        {"Skills and minions", "Умения и приспешники", {"GearArea", "GearBanner", "GearBow", "GearCompanion", "GearDuration", "GearGrenade", "GearMelee", "GearMinion", "GearOffering", "GearPlant", "GearProjectile", "GearShapeshift", "GearSkillLevel", "GearSpell", "GearTotem", "GearWarcry"}},
+        {"Flasks, charms and charges", "Флаконы, обереги и заряды", {"GearCharge", "GearCharm", "GearFlask", "GearRage", "TypeCharms"}},
+        {"Loot and rewards", "Добыча и награды", {"GearRarity", "experience", "gold", "itemrarity", "rarechest", "strongbox", "waystones"}},
+        {"Monsters", "Монстры", {"MapMonster", "effectiveness", "magicmonsters", "mapboss", "monsterrarity", "packsize", "raremonsters"}},
+        {"Player modifiers", "Свойства игрока", {"MapPlayer"}},
+        {"Map mechanics", "Механики карт", {"abyss", "abyssaldepths", "azmerispirit", "breach", "delirium", "essence", "expedition", "expeditionremnant", "incursion", "randommodifier", "ritual", "rogueexile", "shrine", "stonecircle", "MapAbyss"}},
+        {"Desecrated", "Очернённые", {"Desecrated"}},
+        {"Unique properties", "Уникальные свойства", {uniqueModIcon}},
+        {"Other", "Прочее", {}}
+    };
+    static const auto byIcon = [] {
+        std::unordered_map<std::string_view, const ModifierSection*> result;
+        for (const auto& section : sections)
+            for (auto icon : section.icons)
+                result.emplace(icon, &section);
+        return result;
+    }();
+    if (mod.desecrated)
+        return byIcon.at("Desecrated");
+    std::string_view icon = mod.icon;
+    for (std::string_view prefix : {"MapMonster", "MapPlayer"})
+        if (icon.starts_with(prefix))
+            icon = prefix;
+    if (auto it = byIcon.find(icon); it != byIcon.end())
+        return it->second;
+    const std::string_view stat = mod.primaryStat;
+    if (stat.ends_with("damage_resistance_%") || stat.find("resist_all_elements") != stat.npos)
+        return byIcon.at("GearElementRes");
+    if (stat == "additional_strength" || stat == "additional_dexterity" || stat == "additional_intelligence" ||
+        stat == "additional_all_attributes")
+        return byIcon.at("GearAttributes");
+    if (mod.icon.starts_with("Map") || stat.starts_with("tower_"))
+        return byIcon.at("MapAbyss");
+    return &sections[std::size(sections) - 1];
+}
+
 namespace {
 struct IconImage {
     std::string_view name;
@@ -81,6 +133,8 @@ void sortChoices(std::vector<Choice>& options, bool russian) {
         labels.emplace(option.id, wide(option.label));
     const auto* locale = russian ? L"ru-RU" : L"en-US";
     std::sort(options.begin(), options.end(), [&](const Choice& a, const Choice& b) {
+        if (a.section != b.section)
+            return std::less<>{}(a.section, b.section);
         int order = CompareStringEx(locale, NORM_IGNORECASE | NORM_IGNORESYMBOLS | SORT_DIGITSASNUMBERS,
                                     labels.at(a.id).c_str(), -1, labels.at(b.id).c_str(), -1, nullptr, nullptr, 0);
         return order == CSTR_EQUAL || !order ? a.id < b.id : order == CSTR_LESS_THAN;
@@ -95,9 +149,14 @@ bool contains(const std::string& value, const std::wstring& query) {
                            static_cast<int>(label.size()), query.data(), static_cast<int>(query.size()),
                            nullptr, nullptr, nullptr, 0) >= 0;
 }
+bool beginSearchResults(const char* id, float maxHeight) {
+    const float line = ImGui::GetTextLineHeight();
+    ImGui::SetNextWindowSizeConstraints({0, line}, {FLT_MAX, std::max(line, maxHeight)});
+    return ImGui::BeginChild(id, {0, 0}, ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize);
 }
-void Highlighter::drawModIcon(const std::string& icon, ImVec2 pos, float size, int sprite, ImDrawList* target) {
-    auto* draw = target ? target : ImGui::GetWindowDrawList();
+}
+void Highlighter::drawModIcon(const std::string& icon, ImVec2 pos, float size, int sprite) {
+    auto* draw = ImGui::GetWindowDrawList();
     if (icon == uniqueModIcon) {
         const ImVec2 center{pos.x + size * .5f, pos.y + size * .5f};
         const float radius = size * .32f;
@@ -181,7 +240,9 @@ void Highlighter::modIconBeforeText(const std::string& icon, int sprite) {
     if (icon.empty())
         return;
     const float size = ImGui::GetTextLineHeight();
-    drawModIcon(icon, ImGui::GetCursorScreenPos(), size, sprite);
+    auto pos = ImGui::GetCursorScreenPos();
+    pos.y += ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset;
+    drawModIcon(icon, pos, size, sprite);
     ImGui::Dummy({size, size});
     ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
 }
@@ -235,6 +296,11 @@ std::vector<Choice> Highlighter::baseChoices(const Category& c, const Rule& r) c
             if (counts[opt.label] > 1)
                 opt.label += tr(" · Variant ", " · Вариант ") + std::to_string(++sequence[opt.label]);
         sortChoices(options, ru);
+        if (r.category != anyType && !catalog.baseDetails.empty()) {
+            std::stable_sort(options.begin(), options.end(), [&](const Choice& a, const Choice& b) {
+                return catalog.baseDetails.at(a.id).defence > catalog.baseDetails.at(b.id).defence;
+            });
+        }
     }
     return options;
 }
@@ -251,14 +317,8 @@ void Highlighter::chooseBases(Rule& r, const Category& c) {
         basePicker.fontSize != ImGui::GetFontSize()) {
         basePicker = {&c, ru, ImGui::GetFont(), ImGui::GetFontSize(), 0};
         basePicker.options = baseChoices(c, r);
-        std::array<bool, 8> groups{};
-        for (const auto& opt : basePicker.options) {
+        for (const auto& opt : basePicker.options)
             basePicker.labelWidth = std::max(basePicker.labelWidth, ImGui::CalcTextSize(opt.label.c_str()).x);
-            auto it = c.defences.find(opt.id);
-            int mask = it == c.defences.end() ? 0 : it->second;
-            groups[mask >= 0 && mask < 8 ? mask : 0] = true;
-        }
-        basePicker.rows = c.defences.empty() ? basePicker.options.size() : std::count(groups.begin(), groups.end(), true);
     }
     const auto& style = ImGui::GetStyle();
     const char* anyLabel = r.category == "Waystones" ? tr("Any tier", "Любой тир") : tr("Any base", "Любая база");
@@ -269,11 +329,9 @@ void Highlighter::chooseBases(Rule& r, const Category& c) {
     const auto viewport = ImGui::GetMainViewport()->WorkSize;
     const float width = textWidth + 2 * ImGui::GetFrameHeight() + 2 * style.ItemSpacing.x + style.ScrollbarSize
                         + 4 * style.FramePadding.x + 2 * style.WindowPadding.x;
-    const float rows = std::min<float>(10, basePicker.rows + 2);
-    ImVec2 size{std::min(std::max(width, ImGui::CalcItemWidth()), viewport.x - 2 * style.DisplaySafeAreaPadding.x),
-                std::min(rows * ImGui::GetFrameHeightWithSpacing() + style.WindowPadding.y * 2 + style.ItemSpacing.y,
-                         viewport.y * .55f)};
-    ImGui::SetNextWindowSizeConstraints(size, size);
+    const float popupWidth = std::min(std::max(width, ImGui::CalcItemWidth()), viewport.x - 2 * style.DisplaySafeAreaPadding.x);
+    const float maxHeight = std::min(10 * ImGui::GetFrameHeightWithSpacing() + 2 * style.WindowPadding.y, viewport.y * .55f);
+    ImGui::SetNextWindowSizeConstraints({popupWidth, 0}, {popupWidth, maxHeight});
     if (!ImGui::BeginCombo("##bases", baseSummary(c, r).c_str()))
         return;
     if (ImGui::IsWindowAppearing()) {
@@ -281,18 +339,21 @@ void Highlighter::chooseBases(Rule& r, const Category& c) {
         ImGui::SetKeyboardFocusHere();
     }
     ImGui::SetNextItemWidth(-1);
-    PluginUi::InputString("##search", tr("Search...", "Поиск..."), search);
+    bool resetScroll = PluginUi::InputString("##search", tr("Search...", "Поиск..."), search);
     bool any = r.bases.empty();
     if (ImGui::Checkbox(anyLabel, &any) && any) {
         r.bases.clear();
         changed();
     }
     ImGui::Separator();
-    if (!ImGui::BeginChild("##baseList", {0, 0})) {
+    const float fixedHeight = ImGui::GetCursorPosY() + style.WindowPadding.y;
+    if (!beginSearchResults("##baseList", maxHeight - fixedHeight)) {
         ImGui::EndChild();
         ImGui::EndCombo();
         return;
     }
+    if (resetScroll || ImGui::IsWindowAppearing())
+        ImGui::SetScrollY(0);
     auto query = wide(search);
     const auto& options = basePicker.options;
     auto drawBase = [&](const Choice& opt) {
@@ -302,13 +363,16 @@ void Highlighter::chooseBases(Rule& r, const Category& c) {
         const auto pos = ImGui::GetCursorScreenPos();
         const auto spacing = style.ItemInnerSpacing;
         const float side = ImGui::GetFrameHeight();
-        if (info != catalog.baseDetails.end())
+        const bool hasArt = info != catalog.baseDetails.end() && info->second.sprite >= 0;
+        if (hasArt)
             ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2{side + 2 * spacing.x, spacing.y});
         bool toggled = ImGui::Checkbox(opt.label.c_str(), &selected);
-        if (info != catalog.baseDetails.end()) {
+        if (hasArt) {
             ImGui::PopStyleVar();
             if (ImGui::IsItemVisible())
                 drawModIcon("BaseItems", {pos.x + side + spacing.x, pos.y}, side, info->second.sprite);
+        }
+        if (info != catalog.baseDetails.end()) {
             const auto& description = info->second.description[ru];
             const auto& stats = info->second.stats[ru];
             if ((info->second.level > 0 || !description.empty() || !stats.empty()) &&
@@ -343,10 +407,13 @@ void Highlighter::chooseBases(Rule& r, const Category& c) {
         ImGui::PopID();
     };
     auto matches = [&](const Choice& opt) { return contains(opt.label, query) || contains(opt.id, query); };
+    bool found = false;
     if (c.defences.empty()) {
         for (const auto& opt : options)
-            if (matches(opt))
+            if (matches(opt)) {
+                found = true;
                 drawBase(opt);
+            }
     } else {
         std::array<std::vector<const Choice*>, 8> groups;
         for (const auto& opt : options) {
@@ -378,24 +445,29 @@ void Highlighter::chooseBases(Rule& r, const Category& c) {
                                                            [&](auto opt) { return matches(*opt); })))
                 continue;
             auto id = std::to_string(mask);
+            found = true;
             toggleGroup("###allBases" + id, group);
             PluginUi::Tip(tr("Select the entire group", "Выбрать всю группу"));
             ImGui::SameLine();
             if (!query.empty())
                 ImGui::SetNextItemOpen(true);
-            if (!ImGui::CollapsingHeader((std::string(labels[mask]) + "###defence" + id).c_str()))
+            auto header = std::string(labels[mask]) + (query.empty() ? "###defence" : "###filteredDefence") + id;
+            if (!ImGui::CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
                 continue;
             for (auto opt : group)
                 if (showAll || matches(*opt))
                     drawBase(*opt);
         }
     }
+    if (!found)
+        ImGui::TextDisabled("%s", tr("No matches", "Нет совпадений"));
     ImGui::EndChild();
     ImGui::EndCombo();
 }
 bool Highlighter::select(const char* id, const std::string& preview, std::string& key,
                          const std::function<std::vector<Choice>()>& options, const std::string& previewIcon, int previewSprite) {
     bool edited = false;
+    const ImGuiID pickerID = ImGui::GetID(id);
     const float width = ImGui::CalcItemWidth();
     const float maxHeight = std::min(ImGui::GetMainViewport()->WorkSize.y * .4f,
                                      ImGui::GetFrameHeightWithSpacing() + 12 * ImGui::GetTextLineHeightWithSpacing());
@@ -404,6 +476,8 @@ bool Highlighter::select(const char* id, const std::string& preview, std::string
         if (ImGui::IsWindowAppearing()) {
             search.clear();
             searchOptions = options();
+            if (!searchOptions.empty() && searchOptions.front().section)
+                sortChoices(searchOptions, ru);
             ImGui::SetKeyboardFocusHere();
         }
         ImGui::SetNextItemWidth(-1);
@@ -411,33 +485,36 @@ bool Highlighter::select(const char* id, const std::string& preview, std::string
         auto query = wide(search);
         const auto& style = ImGui::GetStyle();
         const float room = std::max(1.f, maxHeight - ImGui::GetFrameHeightWithSpacing() - 2 * style.WindowPadding.y);
-        float rows = 0.f;
-        for (const auto& option : searchOptions) {
-            if (rows > 0)
-                rows += style.ItemSpacing.y;
-            rows += option.unique ? ImGui::GetFrameHeight() : ImGui::GetTextLineHeight();
-            if (rows > room)
-                break;
-        }
-        rows = std::max(rows, ImGui::GetTextLineHeight());
-        if (ImGui::BeginChild("##results", {0, std::min(rows, room)}, 0,
-                              rows > room ? ImGuiWindowFlags_AlwaysVerticalScrollbar : ImGuiWindowFlags_None)) {
+        if (beginSearchResults("##results", room)) {
             if (resetScroll || ImGui::IsWindowAppearing())
                 ImGui::SetScrollY(0);
             bool found = false;
+            ImGui::PushID(static_cast<int>(pickerID));
+            const ModifierSection* previous = nullptr;
+            bool showSection = true, matchesSection = false;
+            const bool grouped = !searchOptions.empty() && searchOptions.front().section != searchOptions.back().section;
             for (const auto& option : searchOptions) {
-                if (!contains(option.label, query) && !contains(option.id, query))
+                if (option.section && option.section != previous) {
+                    previous = option.section;
+                    const char* name = tr(previous->en, previous->ru);
+                    matchesSection = !query.empty() && (contains(previous->en, query) || contains(previous->ru, query));
+                    showSection = !grouped || !query.empty() || ImGui::CollapsingHeader(name, ImGuiTreeNodeFlags_DefaultOpen);
+                    found |= grouped && query.empty();
+                }
+                if (!showSection || (!matchesSection && !contains(option.label, query) && !contains(option.id, query)))
                     continue;
                 found = true;
                 ImGui::PushID(option.id.c_str());
                 const ImVec2 pos = ImGui::GetCursorScreenPos();
                 const bool hasIcon = !option.icon.empty();
-                const float rowHeight = option.unique ? ImGui::GetFrameHeight() : ImGui::GetTextLineHeight();
-                const float iconWidth = hasIcon ? rowHeight + ImGui::GetStyle().ItemInnerSpacing.x : 0;
-                bool selected = ImGui::Selectable(hasIcon ? "##mechanicMod" : option.label.c_str(), key == option.id,
-                                                  0, {0, rowHeight});
+                const float rowHeight = option.unique ? ImGui::GetFrameHeight() : ImGui::GetTextLineHeight() + style.FramePadding.y;
+                const float iconSize = option.unique ? rowHeight : ImGui::GetTextLineHeight();
+                const float iconWidth = hasIcon ? iconSize + style.ItemInnerSpacing.x : 0.f;
+                const float right = pos.x + ImGui::GetContentRegionAvail().x;
+                bool selected = ImGui::Selectable("##option", key == option.id, 0, {0, rowHeight});
                 if (hasIcon && ImGui::IsItemVisible())
-                    drawModIcon(option.icon, pos, rowHeight, option.unique ? option.unique->sprite : -1);
+                    drawModIcon(option.icon, {pos.x, pos.y + (rowHeight - iconSize) * .5f}, iconSize,
+                                option.unique ? option.unique->sprite : -1);
                 if (selected) {
                     key = option.id;
                     edited = true;
@@ -449,12 +526,14 @@ bool Highlighter::select(const char* id, const std::string& preview, std::string
                     else if (iconWidth + ImGui::CalcTextSize(option.label.c_str()).x > ImGui::GetContentRegionAvail().x)
                         ImGui::SetTooltip("%s", option.label.c_str());
                 }
-                if (hasIcon) {
+                if (ImGui::IsItemVisible()) {
                     const ImVec2 labelPos{pos.x + iconWidth, pos.y + (rowHeight - ImGui::GetTextLineHeight()) * .5f};
-                    ImGui::RenderText(labelPos, option.label.c_str(), nullptr, false);
+                    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), labelPos, {right, pos.y + rowHeight},
+                                              right, option.label.c_str(), nullptr, nullptr);
                 }
                 ImGui::PopID();
             }
+            ImGui::PopID();
             if (!found)
                 ImGui::TextDisabled("%s", tr("No matches", "Нет совпадений"));
         }
@@ -471,7 +550,16 @@ bool Highlighter::select(const char* id, const std::string& preview, std::string
 void Highlighter::profiles() {
     PluginUi::BeginCard("profilesCard");
     PluginUi::Heading(ICON_FA_LAYER_GROUP, tr("Profiles", "Профили"));
-    ImGui::SetNextItemWidth(std::min(300.f, ImGui::GetContentRegionAvail().x * .45f));
+    const char* create = tr("+ New profile", "+ Новый профиль");
+    const char* renameLabel = tr("Rename", "Переименовать");
+    const char* erase = tr("Delete", "Удалить");
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float actions = PluginUi::ButtonWidth(create) + PluginUi::ButtonWidth(renameLabel) +
+                          PluginUi::ButtonWidth(erase) + 3 * gap;
+    const float em = ImGui::GetFontSize();
+    const bool inlineActions = available >= actions + 10 * em;
+    ImGui::SetNextItemWidth(std::min(19 * em, inlineActions ? available - actions : available));
     if (ImGui::BeginCombo("##profiles", profile().name.c_str())) {
         for (int i = 0; i < static_cast<int>(settings.profiles.size()); ++i) {
             ImGui::PushID(i);
@@ -484,21 +572,25 @@ void Highlighter::profiles() {
         }
         ImGui::EndCombo();
     }
-    ImGui::SameLine();
-    if (ImGui::Button(tr("+ New profile", "+ Новый профиль"))) {
+    if (inlineActions)
+        ImGui::SameLine();
+    if (ImGui::Button(create)) {
         rename = false;
         nameInput.clear();
         ImGui::OpenPopup("profileName");
     }
-    ImGui::SameLine();
-    if (PluginUi::SubtleButton(tr("Rename", "Переименовать"))) {
+    if (available >= PluginUi::ButtonWidth(create) + gap + PluginUi::ButtonWidth(renameLabel))
+        ImGui::SameLine();
+    if (PluginUi::SubtleButton(renameLabel)) {
         rename = true;
         nameInput = profile().name;
         ImGui::OpenPopup("profileName");
     }
-    ImGui::SameLine();
+    if (ImGui::GetItemRectMax().x + gap + PluginUi::ButtonWidth(erase) <=
+        ImGui::GetCursorScreenPos().x + available)
+        ImGui::SameLine();
     ImGui::BeginDisabled(settings.profiles.size() < 2);
-    if (PluginUi::SubtleButton(tr("Delete", "Удалить")))
+    if (PluginUi::SubtleButton(erase))
         ImGui::OpenPopup("deleteProfile");
     ImGui::EndDisabled();
     if (PluginUi::ConfirmPopup(
@@ -554,26 +646,35 @@ void Highlighter::list() {
         auto c = catalog.categories.find(r.category);
         if (!r.bases.empty() && c != catalog.categories.end())
             label += " · " + baseSummary(c->second, r);
-        const auto& title = r.name.empty() ? label : r.name;
+        const auto* unique = catalog.selectedUnique(r);
+        const auto& title = !r.name.empty() ? r.name : unique ? unique->name[ru] : label;
         float labelWidth =
             std::max(1.f, ImGui::GetContentRegionAvail().x - 2 * (side + ImGui::GetStyle().ItemSpacing.x));
-        const auto pos = ImGui::GetCursorScreenPos();
-        if (ImGui::Selectable("##rule", ruleIndex == i, 0, {labelWidth, side}))
+        const auto& style = ImGui::GetStyle();
+        const bool selected = ruleIndex == i;
+        ImGui::PushStyleColor(ImGuiCol_Button, selected ? style.Colors[ImGuiCol_Header] : ImVec4{0, 0, 0, 0});
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, style.Colors[ImGuiCol_HeaderHovered]);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, style.Colors[ImGuiCol_HeaderActive]);
+        if (ImGui::Button("##rule", {labelWidth, side}))
             ruleIndex = i;
+        ImGui::PopStyleColor(3);
+        const auto pos = ImGui::GetItemRectMin();
         auto* draw = ImGui::GetWindowDrawList();
         draw->PushClipRect(pos, {pos.x + labelWidth, pos.y + side}, true);
-        float iconSize = ImGui::GetTextLineHeight();
-        float textX = pos.x + iconSize + ImGui::GetStyle().ItemInnerSpacing.x;
+        float iconSize = std::min(side, ImGui::GetTextLineHeight() * 1.35f);
+        float iconX = pos.x + ImGui::GetStyle().FramePadding.x;
+        float textX = iconX + iconSize + ImGui::GetStyle().ItemInnerSpacing.x;
         if (ImGui::IsItemVisible())
-            drawRuleIcon(r, {pos.x, pos.y + (side - iconSize) * .5f}, iconSize);
-        draw->AddText({textX, pos.y + (side - ImGui::GetTextLineHeight()) * .5f},
-                      ImGui::GetColorU32(ImGuiCol_Text), title.c_str());
+            drawRuleIcon(r, {iconX, pos.y + (side - iconSize) * .5f}, iconSize);
+        if (textX < pos.x + labelWidth)
+            ImGui::RenderTextEllipsis(draw, {textX, pos.y + (side - ImGui::GetTextLineHeight()) * .5f},
+                                      {pos.x + labelWidth, pos.y + side}, pos.x + labelWidth, title.c_str(), nullptr, nullptr);
         draw->PopClipRect();
         if (ImGui::IsItemHovered()) {
             if (!r.name.empty())
                 ImGui::SetTooltip("%s\n%s", r.name.c_str(), label.c_str());
-            else if (textX - pos.x + ImGui::CalcTextSize(label.c_str()).x > labelWidth)
-                ImGui::SetTooltip("%s", label.c_str());
+            else if (textX - pos.x + ImGui::CalcTextSize(title.c_str()).x > labelWidth)
+                ImGui::SetTooltip("%s", title.c_str());
         }
         ImGui::SameLine();
         if (PluginUi::SubtleButton(ICON_FA_PEN "###renameRule", {side, side})) {
@@ -698,6 +799,7 @@ void Highlighter::conditions(Rule& r) {
         {tr("Item type", "Тип предмета"), tr("Base types", "Базы предмета"), tr("Unique item", "Уникальный предмет"),
          tr("Character level", "Уровень персонажа"), tr("Item level from", "Уровень предмета от"), tr("Item rarity", "Редкость предмета"),
          tr("Minimum required", "Минимум обязательных"), tr("Minimum additional", "Минимум дополнительных"),
+         r.category == "Waystones" ? tr("Minimum dangerous", "Минимум опасных") : "",
          tr("Min. free prefixes", "Свободных префиксов от"),
          tr("Min. free suffixes", "Свободных суффиксов от")});
     col.Row(tr("Item type", "Тип предмета"));
@@ -787,29 +889,6 @@ void Highlighter::conditions(Rule& r) {
                 changed();
             }
         }
-        if (catalog.offersInstilling(r) && !catalog.instilledPassives.empty()) {
-            col.Row(tr("Instilled passive", "Зачарование на пассивку"));
-            const char* any = tr("Any", "Любое");
-            auto selected = catalog.instilledPassives.find(r.instilledPassive);
-            std::string key = r.instilledPassive ? std::to_string(r.instilledPassive) : "";
-            auto choices = [&] {
-                std::vector<Choice> options;
-                for (const auto& [hash, name] : catalog.instilledPassives)
-                    options.push_back({std::to_string(hash), name[ru]});
-                sortChoices(options, ru);
-                options.insert(options.begin(), Choice{"", any});
-                return options;
-            };
-            const std::string label = selected != catalog.instilledPassives.end() ? selected->second[ru] :
-                                      r.instilledPassive ? tr("Unavailable passive", "Недоступная пассивка") : any;
-            if (select("##instilledPassive", label, key, choices)) {
-                r.instilledPassive = key.empty() ? 0 : std::stoi(key);
-                changed();
-            }
-        } else if (r.instilledPassive && !catalog.offersInstilling(r)) {
-            r.instilledPassive = 0;
-            changed();
-        }
         if (r.usesLevelFilters()) {
             if (PluginUi::SliderIntRow(col, tr("Item level from", "Уровень предмета от"), "##minItemLevel",
                                        &r.minItemLevel, 0, Rule::itemLevelCap,
@@ -884,9 +963,9 @@ void Highlighter::conditions(Rule& r) {
         } else {
             modifierGroup(r, mods, 1);
             modifierGroup(r, mods, 2);
-            if (mods.hasImplicits)
-                modifierGroup(r, mods, implicitGroup);
         }
+        if (mods.hasImplicits)
+            modifierGroup(r, mods, implicitGroup);
         if (std::any_of(r.conditions.begin(), r.conditions.end(),
                         [&](const Condition& cond) { return !mods.mods.contains(cond.mod); }))
             modifierGroup(r, mods, 0);
@@ -902,6 +981,7 @@ void Highlighter::modifierGroup(Rule& r, const Category& category, int side) {
                     : side == implicitGroup ? tr("Implicit modifiers", "Собственные модификаторы")
                     : side == 3 ? tr("Unique modifiers", "Уникальные модификаторы")
                     : tr("Unavailable mods", "Недоступные моды"),
+        side == implicitGroup ? tr("The Vaal Orb marks corruption implicits.", "Сфера ваал отмечает осквернённые имплиситы.") :
         tr("Each enabled mod counts once towards its role when its tier and value match.",
            "Каждый включённый мод учитывается один раз в своей роли, если совпали тир и значение."));
     auto inGroup = [&](const Condition& cond) {
@@ -910,24 +990,38 @@ void Highlighter::modifierGroup(Rule& r, const Category& category, int side) {
     };
     int count = static_cast<int>(std::count_if(r.conditions.begin(), r.conditions.end(), inGroup));
     int remove = -1;
-    bool compact = ImGui::GetContentRegionAvail().x < 37.f * ImGui::GetFontSize();
-    if (count && ImGui::BeginTable("mods", compact ? 4 : 5,
-                                   ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg |
+    const bool showTier = side != 3 && side != implicitGroup;
+    const bool showMinimum = std::any_of(r.conditions.begin(), r.conditions.end(), [&](const Condition& cond) {
+        auto mod = category.mods.find(cond.mod);
+        return inGroup(cond) && (mod == category.mods.end() || mod->second.values > 0);
+    });
+    const auto& style = ImGui::GetStyle();
+    const float em = ImGui::GetFontSize(), button = ImGui::GetFrameHeight();
+    const char* roles[] = {tr("Required", "Обязательный"), tr("Additional", "Дополнительный"),
+                           tr("Dangerous mod", "Опасный мод")};
+    float roleWidth = std::max(ImGui::CalcTextSize(roles[0]).x, ImGui::CalcTextSize(roles[1]).x);
+    if (r.category == "Waystones")
+        roleWidth = std::max(roleWidth, ImGui::CalcTextSize(roles[2]).x);
+    roleWidth += button + 2 * style.FramePadding.x;
+    const float tierWidth = ImGui::CalcTextSize(tr("Any", "Любой")).x + button + 2 * style.FramePadding.x;
+    const char* minimumLabel = tr("Minimum value", "Минимальное значение");
+    const float minimumWidth = std::max(8.f * em, ImGui::CalcTextSize(minimumLabel).x);
+    const int columns = 3 + int(showTier) + int(showMinimum);
+    const bool compact = ImGui::GetContentRegionAvail().x < 14 * em + roleWidth + button +
+        (showTier ? tierWidth : 0.f) + (showMinimum ? minimumWidth : 0.f) + columns * 2 * style.CellPadding.x;
+    if (count && ImGui::BeginTable("mods", columns - int(compact),
+                                   ImGuiTableFlags_RowBg |
                                        ImGuiTableFlags_BordersInnerH)) {
         ImGui::TableSetupColumn(compact ? tr("Mod / Role", "Мод / Роль") : tr("Mod", "Мод"),
                                 ImGuiTableColumnFlags_WidthStretch, 2.4f);
-        if (!compact) {
-            float roleWidth = ImGui::CalcTextSize(tr("Additional", "Дополнительный")).x;
-            if (r.category == "Waystones")
-                roleWidth = std::max(roleWidth, ImGui::CalcTextSize(tr("Dangerous mod", "Опасный мод")).x);
-            ImGui::TableSetupColumn(tr("Role", "Роль"), ImGuiTableColumnFlags_WidthFixed,
-                                    roleWidth + ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().FramePadding.x);
-        }
-        ImGui::TableSetupColumn(tr("Tier", "Тир"), ImGuiTableColumnFlags_WidthFixed,
-                                ImGui::GetFontSize() * 5);
-        ImGui::TableSetupColumn(tr("Minimum value", "Минимальное значение"),
-                                ImGuiTableColumnFlags_WidthStretch, 1.5f);
-        ImGui::TableSetupColumn(" ", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 2.2f);
+        if (!compact)
+            ImGui::TableSetupColumn(tr("Role", "Роль"), ImGuiTableColumnFlags_WidthFixed, roleWidth);
+        if (showTier)
+            ImGui::TableSetupColumn(tr("Tier", "Тир"), ImGuiTableColumnFlags_WidthFixed, tierWidth);
+        if (showMinimum)
+            ImGui::TableSetupColumn(minimumLabel, compact ? ImGuiTableColumnFlags_WidthStretch : ImGuiTableColumnFlags_WidthFixed,
+                                    compact ? 1.f : minimumWidth);
+        ImGui::TableSetupColumn("##remove", ImGuiTableColumnFlags_WidthFixed, button);
         ImGui::TableHeadersRow();
         for (int i = 0; i < static_cast<int>(r.conditions.size()); ++i) {
             auto& cond = r.conditions[i];
@@ -953,22 +1047,20 @@ void Highlighter::modifierGroup(Rule& r, const Category& category, int side) {
                 ImGui::PopStyleColor();
             if (!compact)
                 ImGui::TableNextColumn();
-            ImGui::SetNextItemWidth(-1);
+            ImGui::SetNextItemWidth(compact ? std::min(roleWidth, ImGui::GetContentRegionAvail().x) : -1.f);
             int role = static_cast<int>(cond.role);
-            const char* roles[] = {tr("Required", "Обязательный"), tr("Additional", "Дополнительный"),
-                                   tr("Dangerous mod", "Опасный мод")};
             if (PluginUi::Combo("##role", role, roles, r.category == "Waystones" ? 3 : 2)) {
                 cond.role = static_cast<ModRole>(role);
                 if (cond.role == ModRole::Dangerous)
                     r.removeCriterionMod(cond.mod);
                 changed();
             }
-            ImGui::TableNextColumn();
-            ImGui::SetNextItemWidth(-1);
+            if (showTier) {
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth(-1);
+            }
             std::string tier = cond.tier ? "T" + std::to_string(cond.tier) : tr("Any", "Любой");
-            if (side == 3 || side == implicitGroup)
-                ImGui::TextDisabled("—");
-            else if (ImGui::BeginCombo("##tier", tier.c_str())) {
+            if (showTier && ImGui::BeginCombo("##tier", tier.c_str())) {
                 if (ImGui::Selectable(tr("Any", "Любой"), !cond.tier)) {
                     cond.tier = 0;
                     changed();
@@ -982,27 +1074,30 @@ void Highlighter::modifierGroup(Rule& r, const Category& category, int side) {
                     }
                 ImGui::EndCombo();
             }
-            ImGui::TableNextColumn();
-            ImGui::BeginDisabled(def != category.mods.end() && def->second.values == 0);
-            if (ImGui::Checkbox("##minimumOn", &cond.useMin))
-                changed();
-            PluginUi::Tip(tr("Set a minimum roll", "Задать минимальное значение"));
-            if (cond.useMin) {
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(-1);
-                if (ImGui::InputFloat("##value", &cond.minimum, 0, 0, "%.2f"))
+            if (showMinimum)
+                ImGui::TableNextColumn();
+            if (showMinimum && (def == category.mods.end() || def->second.values > 0)) {
+                if (ImGui::Checkbox("##minimumOn", &cond.useMin))
                     changed();
-                if (def != category.mods.end() && def->second.values > 1) {
-                    if (PluginUi::Combo(
-                            "##component", cond.component,
-                            {tr("First value", "Первое значение"), tr("Second value", "Второе значение")}))
+                PluginUi::Tip(tr("Set a minimum roll", "Задать минимальное значение"));
+                if (cond.useMin) {
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(-1);
+                    if (ImGui::InputFloat("##value", &cond.minimum, 0, 0, "%.2f"))
                         changed();
+                    if (def != category.mods.end() && def->second.values > 1) {
+                        ImGui::SetNextItemWidth(-1);
+                        if (PluginUi::Combo(
+                                "##component", cond.component,
+                                {tr("First value", "Первое значение"), tr("Second value", "Второе значение")}))
+                            changed();
+                    }
                 }
             }
-            ImGui::EndDisabled();
             ImGui::TableNextColumn();
-            if (ImGui::SmallButton("X"))
+            if (PluginUi::SubtleButton(ICON_FA_XMARK "###removeMod", {button, button}))
                 remove = i;
+            PluginUi::Tip(tr("Remove modifier", "Убрать модификатор"));
             ImGui::PopID();
         }
         ImGui::EndTable();
@@ -1029,7 +1124,7 @@ void Highlighter::modifierGroup(Rule& r, const Category& category, int side) {
                                             std::find(family->second.begin(), family->second.end(), c.mod) !=
                                                 family->second.end());
                 })) {
-                options.push_back({key, def.text[ru], def.icon});
+                options.push_back({key, def.text[ru], def.icon, nullptr, modifierSection(def)});
             }
         };
         if (side == 3) {
@@ -1038,12 +1133,12 @@ void Highlighter::modifierGroup(Rule& r, const Category& category, int side) {
                 addOption(key, def);
         } else {
             for (const auto& key : catalog.availablePoolMods(r))
-                addOption(key, category.mods.at(key));
+                if (auto def = category.mods.find(key); def != category.mods.end())
+                    addOption(key, def->second);
         }
-        sortChoices(options, ru);
         return options;
     };
-    ImGui::SetNextItemWidth(-1);
+    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, 38.f * em));
     const char* add =
         side == 3 ? tr("+ Add unique modifier", "+ Добавить уникальный мод")
         : side == implicitGroup ? tr("+ Add implicit modifier", "+ Добавить собственный мод")
@@ -1090,8 +1185,6 @@ void Highlighter::preview() {
     ImGui::EndGroup();
     if (unique && !unique->description[ru].empty())
         ImGui::TextWrapped("%s", unique->description[ru].c_str());
-    if (auto passive = catalog.instilledPassives.find(r.instilledPassive); passive != catalog.instilledPassives.end())
-        ImGui::TextWrapped("%s", passive->second[ru].c_str());
     if (r.usesLevelFilters()) {
         if (r.minItemLevel)
             ImGui::TextWrapped(tr("Item level %d+", "Уровень предмета %d+"), r.minItemLevel);
@@ -1157,62 +1250,6 @@ void Highlighter::preview() {
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
 }
-void Highlighter::groundItems() {
-    auto& chosen = profile().groundUniques;
-    PluginUi::BeginCard("groundSelection");
-    PluginUi::Heading(ICON_FA_LAYER_GROUP, tr("Uniques in this profile", "Уники этого профиля"));
-    std::string added;
-    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, 420.f));
-    if (select("##addGroundUnique", tr("+ Add unique", "+ Добавить уник"), added, [&] {
-            std::vector<Choice> options;
-            for (const auto& [id, u] : catalog.uniques)
-                if (!chosen.contains(id))
-                    options.push_back({id, u.name[ru], u.sprite >= 0 ? "UniqueItems" : "", &u});
-            sortChoices(options, ru);
-            return options;
-        })) {
-        chosen.insert(added);
-        changed();
-    }
-    for (auto it = chosen.begin(); it != chosen.end();) {
-        ImGui::PushID(it->c_str());
-        auto u = catalog.uniques.find(*it);
-        if (u != catalog.uniques.end() && u->second.sprite >= 0)
-            modIconBeforeText("UniqueItems", u->second.sprite);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(u == catalog.uniques.end() ? it->c_str() : u->second.name[ru].c_str());
-        ImGui::SameLine();
-        bool remove = PluginUi::SubtleButton(ICON_FA_TRASH_CAN "###removeGroundUnique");
-        PluginUi::Tip(tr("Remove from ground list", "Убрать из списка на земле"));
-        ImGui::PopID();
-        if (remove) {
-            it = chosen.erase(it);
-            changed();
-        } else {
-            ++it;
-        }
-    }
-    PluginUi::EndCard();
-    ImGui::Spacing();
-    PluginUi::BeginCard("dropAlerts");
-    PluginUi::Heading(ICON_FA_SLIDERS, tr("Drop notifications", "Уведомления о дропе"));
-    if (PluginUi::Check(tr("Show drop notifications", "Показывать уведомления о дропе"), "showDropAlerts", &settings.showDropAlerts))
-        dirty = true;
-    ImGui::BeginDisabled(!settings.showDropAlerts);
-    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x * .66f, 260.f));
-    if (ImGui::SliderInt(tr("Size###alertScale", "Размер###alertScale"), &settings.alertScale, 50, 200, "%d%%",
-                         ImGuiSliderFlags_AlwaysClamp))
-        dirty = true;
-    ImGui::TextUnformatted(tr("Move key", "Клавиша перемещения"));
-    ImGui::SameLine();
-    if (PluginUi::HotkeyCapture("alertDragKey", &settings.dragKey, nullptr, false))
-        dirty = true;
-    ImGui::TextWrapped(tr("Hold %s and drag a notification with the left mouse button in game.",
-                          "Чтобы передвинуть уведомление в игре, зажмите %s и потяните его левой кнопкой мыши."),
-                       PluginUi::KeyName(settings.dragKey));
-    ImGui::EndDisabled();
-    PluginUi::EndCard();
-}
 void Highlighter::display() {
     PluginUi::BeginCard("displayCard");
     PluginUi::Heading(ICON_FA_EYE, tr("Highlight in", "Где подсвечивать"));
@@ -1227,6 +1264,7 @@ void Highlighter::display() {
     ImGui::Spacing();
     PluginUi::BeginCard("languageCard");
     PluginUi::Heading(ICON_FA_SLIDERS, tr("Menu language", "Язык меню"));
+    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, 15.f * ImGui::GetFontSize()));
     if (PluginUi::Combo("##language", settings.language,
                         {tr("Follow Fixer", "Как в Fixer"), "English", "Русский"}))
         dirty = true;

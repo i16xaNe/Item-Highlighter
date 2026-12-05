@@ -5,6 +5,7 @@
 #include <fstream>
 #include <map>
 #include <optional>
+#include <tuple>
 #include <unordered_map>
 
 namespace items {
@@ -33,6 +34,7 @@ struct ModType {
     bool allowEnchant = false;
     int valueOffset = 0;
     bool desecrated = false;
+    bool corrupted = false;
     bool explicitOnly = false;
     std::array<float, 2> divisors{1, 1};
 };
@@ -53,6 +55,7 @@ struct Catalog {
         int sprite, level;
         Text description;
         Text stats;
+        int defence = 0;
     };
     struct UniqueItem {
         Text name, description, details;
@@ -90,17 +93,6 @@ struct Catalog {
             criterion.members = std::move(members);
         }
     }
-    std::map<int, Text> instilledPassives;
-    bool offersInstilling(const Rule& rule) const {
-        auto eligible = [](const std::string& category) { return category == "Amulets" || category == "Helmets"; };
-        if (const auto* item = selectedUnique(rule))
-            return item->modifiers.mods.contains("unique/UniqueCanBeInstilled") ||
-                   std::any_of(item->bases.begin(), item->bases.end(), [&](const std::string& path) {
-                       auto cat = categoryOfBase.find(path);
-                       return cat != categoryOfBase.end() && eligible(cat->second);
-                   });
-        return rule.category == anyType || eligible(rule.category);
-    }
     const UniqueItem* selectedUnique(const Rule& rule) const {
         if (rule.rarity != 3 || rule.uniqueItem.empty())
             return nullptr;
@@ -128,19 +120,20 @@ struct Catalog {
     std::set<std::string> availablePoolMods(const Rule& rule) const {
         const auto& category = categories.at(rule.category);
         std::set<size_t> pools;
-        if (rule.bases.empty())
+        const auto* unique = selectedUnique(rule);
+        if (rule.bases.empty() && !unique)
             pools.insert(category.poolIds.begin(), category.poolIds.end());
         else
-            for (const auto& path : rule.bases) {
+            for (const auto& path : (rule.bases.empty() ? unique->bases : rule.bases)) {
                 auto it = poolByBase.find(path);
-                if (it != poolByBase.end() && category.bases.contains(path))
+                if (it != poolByBase.end() && category.bases.contains(path) && (!unique || unique->bases.contains(path)))
                     pools.insert(it->second);
             }
         std::set<std::string> result;
         for (auto pool : pools)
             for (const auto& id : modPools[pool]) {
                 auto family = category.alternatives.find(id);
-                result.insert(family == category.alternatives.end() ? id : family->second.front());
+                result.insert(unique || family == category.alternatives.end() ? id : family->second.front());
             }
         return result;
     }
@@ -154,7 +147,8 @@ struct Catalog {
         if (file.contains("baseDetails"))
             for (const auto& [id, row] : file.at("baseDetails").items())
                 result.baseDetails.emplace(id, BaseDetails{row.at(0).get<int>(), row.at(1).get<int>(),
-                                           row.at(2).get<Text>(), row.size() > 3 ? row.at(3).get<Text>() : Text{}});
+                                           row.at(2).get<Text>(), row.size() > 3 ? row.at(3).get<Text>() : Text{},
+                                           row.size() > 4 ? row.at(4).get<int>() : 0});
         for (auto& [key, data] : file.at("categories").items()) {
             auto& category = result.categories[key];
             data.at("ru").get_to(category.ru);
@@ -171,9 +165,9 @@ struct Catalog {
             for (auto& [pathId, names] : category.bases) {
                 result.categoryOfBase.emplace(pathId, key);
                 auto folder = pathId.substr(0, pathId.find_last_of('/'));
-                auto [it, added] = result.categoryByFolder.emplace(folder, key);
-                if (!added && it->second != key)
-                    it->second.clear();
+                auto [folderEntry, added] = result.categoryByFolder.emplace(folder, key);
+                if (!added && folderEntry->second != key)
+                    folderEntry->second.clear();
                 for (auto& name : names) {
                     if (name.empty())
                         continue;
@@ -186,11 +180,13 @@ struct Catalog {
                 auto& mod = category.mods[modId];
                 def.at("text").get_to(mod.text);
                 mod.desecrated = def.value("desecrated", false);
+                mod.corrupted = def.value("corrupted", false);
                 mod.explicitOnly = def.value("explicitOnly", false);
                 if (def.contains("divisors"))
                     def.at("divisors").get_to(mod.divisors);
                 mod.icon = def.value("icon", def.value("abyss", false) ? "abyss" : "");
-                mod.values = std::clamp(def.value("values", static_cast<int>(def.at("stats").size())), 0, 2);
+                mod.valueOffset = std::clamp(def.value("valueOffset", 0), 0, 1);
+                mod.values = std::clamp(def.value("values", static_cast<int>(def.at("stats").size())), 0, 2 - mod.valueOffset);
                 auto affix = def.value("affix", "");
                 mod.generation = affix == "implicit" ? implicitGroup : affix == "prefix" ? 1 : 2;
                 category.hasImplicits |= mod.generation == implicitGroup;
@@ -237,6 +233,8 @@ struct Catalog {
             all.defences.insert(cat.defences.begin(), cat.defences.end());
             for (const auto& [hash, sides] : cat.sidesByHash)
                 all.sidesByHash[hash] |= sides;
+            for (const auto& [id, sides] : cat.sidesById)
+                all.sidesById[id] |= sides;
             for (const auto& [id, mod] : cat.mods) {
                 auto [it, fresh] = all.mods.try_emplace(id, mod);
                 if (fresh) {
@@ -264,13 +262,13 @@ struct Catalog {
                         combined.ranges.push_back(range);
             }
         }
-        std::map<std::pair<int, std::string>, std::vector<std::string>> families;
+        std::map<std::tuple<int, bool, std::string>, std::vector<std::string>> families;
         for (auto& [id, mod] : all.mods) {
             std::string label = mod.text[0];
             std::string suffix = mod.generation == 1 ? " · prefix" : " · suffix";
             if (label.ends_with(suffix))
                 label.resize(label.size() - suffix.size());
-            families[{mod.generation, label}].push_back(id);
+            families[{mod.generation, mod.corrupted, label}].push_back(id);
         }
         for (const auto& [label, ids] : families) {
             if (ids.size() < 2)
@@ -295,6 +293,20 @@ struct Catalog {
                 item.description = entry.value("description", Text{});
                 item.details = entry.value("details", Text{});
                 entry.at("bases").get_to(item.bases);
+                for (const auto& base : item.bases) {
+                    const auto pool = result.poolByBase.find(base);
+                    if (pool == result.poolByBase.end())
+                        continue;
+                    const auto& baseMods = result.categories.at(result.categoryOfBase.at(base)).mods;
+                    for (const auto& key : result.modPools[pool->second]) {
+                        const auto& def = baseMods.at(key);
+                        if (def.generation != implicitGroup || !item.modifiers.mods.try_emplace(key, def).second)
+                            continue;
+                        item.modifiers.hasImplicits = true;
+                        if (!def.primaryStat.empty())
+                            item.modifiers.groupsByStat[def.primaryStat].push_back(key);
+                    }
+                }
                 for (auto& [id, row] : entry.at("mods").items()) {
                     auto& mod = item.modifiers.mods["unique/" + id];
                     row.at("text").get_to(mod.text);
@@ -318,8 +330,6 @@ struct Catalog {
                             auto& variant = item.modifiers.mods.emplace("unique/" + id + "/" + value, mod).first->second;
                             variant.requiredFirstValue = std::stoi(value);
                             label.get_to(variant.text);
-                            if (row.value("instillableNotables", false))
-                                result.instilledPassives.emplace(*variant.requiredFirstValue, variant.text);
                         }
                     if (row.contains("variantAliases")) {
                         const std::string prefix = "unique/" + id + "/";
